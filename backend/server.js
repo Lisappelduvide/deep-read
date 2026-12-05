@@ -1394,13 +1394,13 @@ Do not provide Chinese translations or bilingual explanations in vocabularyAnaly
 The meaning should be a concise English dictionary-style definition suitable for English learners.
 usage should be an English explanation of how the word is used in this context. Prefer C1/C2, literary, classical, formal, uncommon, potentially misleading, or contextually special words. Never include basic words such as the, room, night, and, or was. Use Formal, Literary, Archaic, or Advanced when an exact CEFR level is uncertain.
 phraseCollocations:
-Extract only genuine fixed expressions, idioms, phrasal verbs, lexical collocations, or commonly paired expressions from the current page.
+Extract only genuinely useful fixed expressions from the current page: idioms, phrasal verbs, or established lexical collocations whose meaning or typical usage is not simply the sum of their words.
 Rules:
-- Do NOT include ordinary word combinations or random phrases.
-- A phrase must have a recognized usage pattern beyond its literal meaning.
-- Include phrases only when they are useful for English learners.
-- If the page contains no meaningful collocations, return an empty array [].
-- Do not force the number of items.
+- Include a phrase only if ALL three tests pass: (1) it appears verbatim as a contiguous span in the page text, (2) it has a conventionalized meaning or fixed usage pattern a learner could not reliably infer word by word, and (3) it is worth actively learning. Exclude it if any test fails.
+- Exclude ordinary adjective+noun or verb+object combinations, free word combinations, topic labels, and descriptive noun phrases whose meaning is fully compositional (for example "social comparison" or "self-defeating thoughts"). Do not pad the list with such items.
+- When a conventionalized expression sits inside a longer descriptive span, extract only its smallest conventionalized core, which must still appear verbatim in the page text: from "harsh reality check" extract "reality check", not the whole span; drop optional modifiers, subjects, and tense-marked personal forms.
+- Prefer zero to three high-confidence items. Never force a minimum count, and do not repeat a phrase already listed in vocabularyAnalysis.
+- If the page contains no expression that passes all three tests, return an empty array [] - an empty array is the correct answer, not a failure.
 - Do not invent phrases that are not present in the source text.
 Each item must include:
 phrase: the exact phrase from the source text;
@@ -1408,6 +1408,7 @@ meaning: an English-only explanation of the phrase;
 context: explain the meaning of this phrase in the specific sentence from the article;
 usage: typical usage notes, including literary/formal nuance when relevant.
 Preserve the exact source phrase and do not invent facts.
+Quality rule for phraseCollocations: before returning, verify every phrase is an exact span of the source page and passes all three tests above; delete any item that fails rather than keeping it to fill the list.
 
 CURRENT PAGE TEXT:
 ${text}`;
@@ -3055,7 +3056,7 @@ app.post('/api/analyze', requireNonAdministrator, async (req, res) => {
       typeof analysis.summary === 'string' && analysis.summary.trim().length > 0 &&
       Array.isArray(analysis.hardSentences) && analysis.hardSentences.length > 0 &&
       Array.isArray(analysis.vocabularyAnalysis) && analysis.vocabularyAnalysis.length > 0 &&
-      Array.isArray(analysis.phraseCollocations) && analysis.phraseCollocations.length > 0;
+      Array.isArray(analysis.phraseCollocations);
 
     if (cacheArticle && analysis?.source !== 'fallback' && hasMeaningfulContent && (analysisGenerations.get(cacheKey) || 0) === cacheGeneration && !cancelledAnalysisRequests.has(requestKey)) {
       try {

@@ -820,16 +820,16 @@ function StudyResults({
           )}
         </section>
 
-        <section className="panel-section">
-          <p className="eyebrow">
-            Phrase study
-          </p>
+        {normalized.phrases.length ? (
+          <section className="panel-section">
+            <p className="eyebrow">
+              Phrase study
+            </p>
 
-          <h2>
-            Phrase &amp; Collocation
-          </h2>
+            <h2>
+              Phrase &amp; Collocation
+            </h2>
 
-          {normalized.phrases.length ? (
             <div className="phrase-list">
               {normalized.phrases.map(
                 (phrase, index) => (
@@ -868,13 +868,8 @@ function StudyResults({
                 )
               )}
             </div>
-          ) : (
-            <p className="panel-empty">
-              No phrase analysis was
-              returned.
-            </p>
-          )}
-        </section>
+          </section>
+        ) : null}
       </div>
     </section>
   );
