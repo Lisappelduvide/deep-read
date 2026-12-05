@@ -3076,9 +3076,9 @@ app.post('/api/analyze', requireNonAdministrator, async (req, res) => {
         'vocabularyAnalysis.length:': analysis?.vocabularyAnalysis?.length,
         'phraseCollocations.length:': analysis?.phraseCollocations?.length
       });
-
-      return res.json(analysis);
     }
+
+    return res.json(analysis);
   } catch (error) {
     const message = String(error?.message || error || '');
     const isNetworkError = /(?:ETIMEDOUT|ECONNABORTED|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|Network Error|timeout of \d+ms exceeded)/i.test(message);
