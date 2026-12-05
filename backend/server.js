@@ -418,6 +418,38 @@ app.use('/api', (req, res, next) => {
   return runWithDatabase(session.database, next);
 });
 
+const READING_ROLES = new Set(['user', 'guest']);
+
+// Reading endpoints are restricted to server-confirmed reading roles. This
+// runs after the global /api authentication (401) and before any handler or
+// owner-scoped query, so unsupported roles are rejected without reading data.
+function requireReadingRole(req, res, next) {
+  if (!req.auth || typeof req.auth.role !== 'string' || !READING_ROLES.has(req.auth.role)) {
+    return res.status(403).json({
+      error: 'Reading access is not available for this account.',
+    });
+  }
+  return next();
+}
+
+// Personal business endpoints (articles, tags, vocabulary, media, sync,
+// export, translation and analysis) are restricted to server-confirmed
+// non-administrator roles. This runs after the global /api authentication
+// (401) and before any handler or owner-scoped query, so an administrator
+// session is rejected without reading or writing personal data. It is kept
+// separate from requireReadingRole so each guard states its own intent and
+// the two can evolve independently.
+const NON_ADMINISTRATOR_ROLES = new Set(['user', 'guest']);
+
+function requireNonAdministrator(req, res, next) {
+  if (!req.auth || typeof req.auth.role !== 'string' || !NON_ADMINISTRATOR_ROLES.has(req.auth.role)) {
+    return res.status(403).json({
+      error: 'This operation is not available for this account.',
+    });
+  }
+  return next();
+}
+
 function isOwnedAccountRequest(req) {
   return req.auth.role !== 'guest';
 }
@@ -852,8 +884,8 @@ function handleExportRequest(req, res) {
   }
 }
 
-app.get('/api/export', handleExportRequest);
-app.post('/api/export', handleExportRequest);
+app.get('/api/export', requireNonAdministrator, handleExportRequest);
+app.post('/api/export', requireNonAdministrator, handleExportRequest);
 
 function parseMcpResponse(data) {
   const line = String(data)
@@ -1801,51 +1833,14 @@ app.get("/api/dictionary/:word", async (req, res) => {
   }
 });
 
-app.post("/api/eudic/vocabulary", async (req, res) => {
-  // Only authenticated administrators may sync words to Eudic.
-  const session = currentSession(req);
-
-  if (!session) {
-    return res.status(401).json({
-      error: "Authentication required.",
-    });
-  }
-
-  if (session.role !== "administrator" && session.role !== "admin") {
-    return res.status(403).json({
-      error: "Only administrators can sync vocabulary to Eudic.",
-    });
-  }
-
-  const { word, contextLine } = req.body || {};
-
-  if (typeof word !== "string" || !/^[a-z]+(?:'[a-z]+)?$/i.test(word)) {
-    return res.status(400).json({
-      error: "Please provide a single English word.",
-    });
-  }
-
-  try {
-    const result = await callEudicTool("add_word", {
-      word: word.toLowerCase(),
-      star: 1,
-      context_line:
-        typeof contextLine === "string"
-          ? contextLine.slice(0, 1000)
-          : null,
-    });
-
-    return res.status(201).json({ ok: true, result });
-  } catch (error) {
-    const status = error.response?.status;
-
-    return res.status(status === 401 ? 401 : 502).json({
-      error:
-        status === 401
-          ? "Eudic authorization failed. Check EUDIC_TOKEN."
-          : "Could not sync this word to Eudic.",
-    });
-  }
+app.post("/api/eudic/vocabulary", (req, res) => {
+  // Eudic sync is disabled for every role by product decision. Anonymous
+  // callers are already rejected with 401 by the global /api auth middleware;
+  // every authenticated role is rejected here so a direct API call cannot
+  // bypass the frontend permission guard.
+  return res.status(403).json({
+    error: "Vocabulary sync to Eudic is not available.",
+  });
 });
 
 function parseListNumber(value, fallback, max = 50) {
@@ -1862,7 +1857,7 @@ function resolveSort(sort) {
   }
 }
 
-app.get('/api/articles', async (req, res) => {
+app.get('/api/articles', requireReadingRole, async (req, res) => {
   const page = parseListNumber(req.query.page, 1, Number.MAX_SAFE_INTEGER);
   const limit = parseListNumber(req.query.limit, 10);
   const tag = typeof req.query.tag === 'string' ? req.query.tag : 'all';
@@ -1950,7 +1945,7 @@ app.get('/api/articles', async (req, res) => {
   }
 });
 
-app.get('/api/tags', (req, res) => {
+app.get('/api/tags', requireNonAdministrator, (req, res) => {
   try {
     return res.json(db.prepare(`SELECT t.id, t.name, t.created_at, t.updated_at,
       COUNT(at.article_id) AS article_count
@@ -1962,7 +1957,7 @@ app.get('/api/tags', (req, res) => {
   }
 });
 
-app.get('/api/articles/:id/tags', (req, res) => {
+app.get('/api/articles/:id/tags', requireNonAdministrator, (req, res) => {
   try {
     const article = findOwnedArticle(req, req.params.id);
     if (!article) return res.status(404).json({ error: 'Article not found.' });
@@ -1976,7 +1971,7 @@ app.get('/api/articles/:id/tags', (req, res) => {
   }
 });
 
-app.post('/api/tags', (req, res) => {
+app.post('/api/tags', requireNonAdministrator, (req, res) => {
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   if (!name) return res.status(400).json({ error: 'Tag name is required.' });
   if (name.length > 80) return res.status(400).json({ error: 'Tag name is too long.' });
@@ -1994,7 +1989,7 @@ app.post('/api/tags', (req, res) => {
   }
 });
 
-app.patch('/api/tags/:id', (req, res) => {
+app.patch('/api/tags/:id', requireNonAdministrator, (req, res) => {
   const id = Number(req.params.id);
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   if (!Number.isInteger(id) || id <= 0 || !name) return res.status(400).json({ error: 'Valid tag id and name are required.' });
@@ -2014,7 +2009,7 @@ app.patch('/api/tags/:id', (req, res) => {
   }
 });
 
-app.delete('/api/tags/:id', (req, res) => {
+app.delete('/api/tags/:id', requireNonAdministrator, (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Valid tag id is required.' });
   try {
@@ -2026,7 +2021,7 @@ app.delete('/api/tags/:id', (req, res) => {
   }
 });
 
-app.post('/api/articles/:id/tags/:tagId', (req, res) => {
+app.post('/api/articles/:id/tags/:tagId', requireNonAdministrator, (req, res) => {
   const articleId = String(req.params.id || '');
   const tagId = Number(req.params.tagId);
   if (!articleId || !Number.isInteger(tagId) || tagId <= 0) return res.status(400).json({ error: 'Valid article and tag are required.' });
@@ -2047,7 +2042,7 @@ app.post('/api/articles/:id/tags/:tagId', (req, res) => {
   }
 });
 
-app.delete('/api/articles/:id/tags/:tagId', (req, res) => {
+app.delete('/api/articles/:id/tags/:tagId', requireNonAdministrator, (req, res) => {
   const articleId = String(req.params.id || '');
   const tagId = Number(req.params.tagId);
   if (!articleId || !Number.isInteger(tagId) || tagId <= 0) return res.status(400).json({ error: 'Valid article and tag are required.' });
@@ -2082,7 +2077,7 @@ function sendPrivateMedia(res, filePath) {
   });
 }
 
-app.get('/api/media/:namespace/:userId/temp/:fileName', (req, res) => {
+app.get('/api/media/:namespace/:userId/temp/:fileName', requireNonAdministrator, (req, res) => {
   const { namespace, userId, fileName } = req.params;
   if (!isOwnedMediaIdentity(req, namespace, userId) || !/^[A-Za-z0-9_-]+\.webp$/.test(fileName)) {
     return res.status(404).end();
@@ -2094,7 +2089,7 @@ app.get('/api/media/:namespace/:userId/temp/:fileName', (req, res) => {
   return sendPrivateMedia(res, filePath);
 });
 
-app.get('/api/media/:namespace/:userId/articles/:fileName', (req, res) => {
+app.get('/api/media/:namespace/:userId/articles/:fileName', requireNonAdministrator, (req, res) => {
   const { namespace, userId, fileName } = req.params;
   if (!isOwnedMediaIdentity(req, namespace, userId)
     || !/^[A-Za-z0-9_-]+(?:_thumb)?\.webp$/.test(fileName)) {
@@ -2107,7 +2102,7 @@ app.get('/api/media/:namespace/:userId/articles/:fileName', (req, res) => {
   return sendPrivateMedia(res, filePath);
 });
 
-app.get('/api/media/:namespace/:userId/articles/:articleId/:fileName', (req, res) => {
+app.get('/api/media/:namespace/:userId/articles/:articleId/:fileName', requireNonAdministrator, (req, res) => {
   const { namespace, userId, articleId, fileName } = req.params;
   if (!isOwnedMediaIdentity(req, namespace, userId)
     || !/^[A-Za-z0-9_-]{1,160}$/.test(articleId)
@@ -2130,6 +2125,7 @@ app.get('/api/media/:namespace/:userId/articles/:articleId/:fileName', (req, res
 app.get('/uploads/articles/:fileName', (req, res) => {
   const session = currentSession(req);
   if (!session) return res.status(404).end();
+  if (session.role === 'administrator') return res.status(404).end();
   const { fileName } = req.params;
   if (session.role === 'guest'
     || !/^[A-Za-z0-9_-]+\.(?:png|jpe?g|gif|webp)$/i.test(fileName)) {
@@ -2153,6 +2149,7 @@ app.get('/uploads/articles/:fileName', (req, res) => {
 app.get('/uploads/articles/:articleId/:fileName', (req, res) => {
   const session = currentSession(req);
   if (!session) return res.status(404).end();
+  if (session.role === 'administrator') return res.status(404).end();
   const { articleId, fileName } = req.params;
   const auth = {
     userId: session.userId,
@@ -2178,7 +2175,7 @@ app.get('/uploads/articles/:articleId/:fileName', (req, res) => {
   return sendPrivateMedia(res, filePath);
 });
 
-app.post('/api/articles/images', async (req, res) => {
+app.post('/api/articles/images', requireNonAdministrator, async (req, res) => {
   const { data, mimeType } = req.body || {};
   if (typeof data !== 'string') return res.status(400).json({ error: 'Invalid image data.' });
   const match = data.match(/^data:([^;]+);base64,(.+)$/);
@@ -2207,7 +2204,7 @@ app.post('/api/articles/images', async (req, res) => {
  * Security: validates protocol, limits size, validates content-type
  * Proxy: configurable via IMAGE_DOWNLOAD_PROXY env var (e.g., http://127.0.0.1:7890)
  */
-app.post('/api/articles/images/from-url', async (req, res) => {
+app.post('/api/articles/images/from-url', requireNonAdministrator, async (req, res) => {
   const { url } = req.body || {};
   if (typeof url !== 'string' || !url.trim()) {
     return res.status(400).json({ error: 'URL is required.' });
@@ -2324,7 +2321,7 @@ app.post('/api/articles/images/from-url', async (req, res) => {
   }
 });
 
-app.get('/api/articles/:id', (req, res) => {
+app.get('/api/articles/:id', requireReadingRole, (req, res) => {
   try {
     const article = db.prepare(`SELECT * FROM articles WHERE id = ? ${isOwnedAccountRequest(req) ? 'AND user_id = ?' : ''}`)
       .get(req.params.id, ...ownerParameters(req));
@@ -2351,7 +2348,7 @@ function getOwnedTemporaryImagePath(req, imageUrl) {
     : null;
 }
 
-app.post('/api/articles', async (req, res) => {
+app.post('/api/articles', requireNonAdministrator, async (req, res) => {
   const { id, title, content, highlights = [], blocks } = req.body || {};
   const rawSourceMetadata = req.body?.sourceMetadata;
   const sourceMetadata = rawSourceMetadata && typeof rawSourceMetadata === 'object' && !Array.isArray(rawSourceMetadata)
@@ -2548,7 +2545,7 @@ app.post('/api/articles', async (req, res) => {
   }
 });
 
-app.delete('/api/articles/:id', async (req, res) => {
+app.delete('/api/articles/:id', requireNonAdministrator, async (req, res) => {
   const id = req.params.id;
   if (!id) {
     return res.status(400).json({ error: 'Article id is required.' });
@@ -2565,7 +2562,7 @@ app.delete('/api/articles/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/articles/:id/analysis', async (req, res) => {
+app.delete('/api/articles/:id/analysis', requireNonAdministrator, async (req, res) => {
   const articleId = req.params.id;
   const { text, pageNumber = 1 } = req.body || {};
   const promptVersion = process.env.ANALYSIS_PROMPT_VERSION || 'v4';
@@ -2596,7 +2593,7 @@ app.delete('/api/articles/:id/analysis', async (req, res) => {
   }
 });
 
-app.get('/api/vocabulary/check/:word', async (req, res) => {
+app.get('/api/vocabulary/check/:word', requireNonAdministrator, async (req, res) => {
   const word = req.params.word?.trim().toLowerCase();
 
   if (!word) {
@@ -2624,7 +2621,7 @@ app.get('/api/vocabulary/version', async (req, res) => {
   }
 });
 
-app.get('/api/vocabulary', async (req, res) => {
+app.get('/api/vocabulary', requireReadingRole, async (req, res) => {
   const page = parseListNumber(req.query.page, 1, Number.MAX_SAFE_INTEGER);
   const limit = parseListNumber(req.query.limit, 10);
   const sort = req.query.sort === 'az' ? 'az' : 'recent';
@@ -2694,7 +2691,7 @@ app.get('/api/vocabulary', async (req, res) => {
   }
 });
 
-app.post('/api/vocabulary', async (req, res) => {
+app.post('/api/vocabulary', requireNonAdministrator, async (req, res) => {
   const { id, word, definition, phonetic, partOfSpeech, example, articleId, savedAt, nextReview, reviewCount, easeFactor, interval, contextLine, raw } = req.body || {};
   if (typeof word !== 'string' || !word.trim()) {
     return res.status(400).json({ error: 'Vocabulary word is required.' });
@@ -2747,7 +2744,7 @@ app.post('/api/vocabulary', async (req, res) => {
   }
 });
 
-app.get('/api/vocabulary/:word', async (req, res) => {
+app.get('/api/vocabulary/:word', requireNonAdministrator, async (req, res) => {
   const word = req.params.word?.trim().toLowerCase();
   if (!word) {
     return res.status(400).json({ error: 'Vocabulary word is required.' });
@@ -2765,8 +2762,11 @@ app.get('/api/vocabulary/:word', async (req, res) => {
   }
 });
 
-app.get('/api/articles/:id/vocabulary', (req, res) => {
+app.get('/api/articles/:id/vocabulary', requireNonAdministrator, (req, res) => {
   try {
+    if (!findOwnedArticle(req, req.params.id)) {
+      return res.status(404).json({ error: 'Article not found.' });
+    }
     const words = db.prepare(`
       SELECT word
       FROM vocabulary
@@ -2785,7 +2785,7 @@ app.get('/api/articles/:id/vocabulary', (req, res) => {
   }
 });
 
-app.delete('/api/vocabulary/:word', async (req, res) => {
+app.delete('/api/vocabulary/:word', requireNonAdministrator, async (req, res) => {
   const word = req.params.word?.trim().toLowerCase();
   if (!word) {
     return res.status(400).json({ error: 'Vocabulary word is required.' });
@@ -2800,7 +2800,7 @@ app.delete('/api/vocabulary/:word', async (req, res) => {
   }
 });
 
-app.post('/api/sync', async (req, res) => {
+app.post('/api/sync', requireNonAdministrator, async (req, res) => {
   const { articles = [], vocabulary = [] } = req.body || {};
   if (!Array.isArray(articles) || !Array.isArray(vocabulary)) {
     return res.status(400).json({ error: 'Articles and vocabulary must be arrays.' });
@@ -2923,7 +2923,7 @@ app.post('/api/sync', async (req, res) => {
   }
 });
 
-app.post('/api/translate', async (req, res) => {
+app.post('/api/translate', requireNonAdministrator, async (req, res) => {
   const { text, target = 'zh', articleId, pageNumber = 1 } = req.body || {};
 
 
@@ -2986,7 +2986,7 @@ app.post('/api/translate', async (req, res) => {
   }
 });
 
-app.post('/api/analyze', async (req, res) => {
+app.post('/api/analyze', requireNonAdministrator, async (req, res) => {
   const { text, articleId, pageNumber = 1 } = req.body || {};
   const requestId = req.get('X-Analysis-Request-Id');
   const requestKey = requestId ? `${analysisOwnerKey(req)}:${requestId}` : null;
