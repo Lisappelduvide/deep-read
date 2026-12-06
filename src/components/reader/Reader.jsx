@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Languages,
   Sparkles,
@@ -11,6 +11,22 @@ import { generateId } from "../../utils/id";
 import HighlightsPanel from "./HighlightsPanel";
 import MemoizedParagraph from "./Paragraph";
 import { accountStorageKey } from "../../utils/storage";
+
+const TOOLBAR_VIEWPORT_MARGIN = 12;
+// A press only becomes a drag after the pointer travels this far (px).
+// Below it, the gesture is treated as a plain click (e.g. opening the sphere).
+const TOOLBAR_DRAG_THRESHOLD = 4;
+
+// Clamp a toolbar position against the viewport using its real rendered size.
+function clampToolbarPosition(position, rect) {
+  const margin = TOOLBAR_VIEWPORT_MARGIN;
+  const maxX = Math.max(margin, window.innerWidth - rect.width - margin);
+  const maxY = Math.max(margin, window.innerHeight - rect.height - margin);
+  return {
+    x: Math.max(margin, Math.min(position.x, maxX)),
+    y: Math.max(margin, Math.min(position.y, maxY)),
+  };
+}
 
 // ImageWrapper component (no debug logging)
 function ImageWrapper({ src }) {
@@ -136,6 +152,8 @@ export default function Reader({
   const selectionToolbarRef = useRef(null);
   const toolbarRef = useRef(null);
   const dragStateRef = useRef(null);
+  const dragMovedRef = useRef(false);
+  const lastToolbarWidthRef = useRef(null);
 
   // Extract word at click position from selection
   function extractWordAtClick(event) {
@@ -284,6 +302,12 @@ export default function Reader({
 
 
 
+  // The floating toolbar starts collapsed; a click on its launcher expands it.
+  const [
+    toolbarExpanded,
+    setToolbarExpanded,
+  ] = useState(false);
+
   const [
     toolbarPosition,
     setToolbarPosition,
@@ -292,7 +316,7 @@ export default function Reader({
     try {
 
       const saved = localStorage.getItem(
-        accountStorageKey("learning-toolbar-position")
+        accountStorageKey("learning-toolbar-position-v2")
       );
 
       if (saved) {
@@ -310,14 +334,16 @@ export default function Reader({
 
     } catch {}
 
+    // Park the collapsed launcher near the bottom-right corner. Layout effect
+    // refines this with the real size once the toolbar has mounted.
     return {
       x: Math.max(
-        window.innerWidth - 190,
-        20
+        window.innerWidth - 58,
+        12
       ),
       y: Math.max(
-        window.innerHeight - 90,
-        20
+        window.innerHeight - 58,
+        12
       ),
     };
   });
@@ -581,6 +607,36 @@ useEffect(() => {
 
   }, [])
 
+  // Reconcile the saved/estimated position with the toolbar's real rendered
+  // size before paint. When the width changes (launcher -> full toolbar, or
+  // busy labels), keep the right edge anchored so expansion grows leftward
+  // instead of jumping the whole toolbar.
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar) return;
+
+    const rect = toolbar.getBoundingClientRect();
+    const previousWidth = lastToolbarWidthRef.current;
+    lastToolbarWidthRef.current = rect.width;
+
+    setToolbarPosition((position) => {
+      let candidate = position;
+
+      if (
+        typeof previousWidth === "number" &&
+        Math.abs(previousWidth - rect.width) > 1
+      ) {
+        const rightEdge = position.x + previousWidth;
+        candidate = { ...position, x: rightEdge - rect.width };
+      }
+
+      const next = clampToolbarPosition(candidate, rect);
+      return next.x === position.x && next.y === position.y
+        ? position
+        : next;
+    });
+  }, [translating, analyzing, toolbarExpanded]);
+
   // Toolbar drag handling
   useEffect(() => {
     function handlePointerMove(event) {
@@ -588,36 +644,53 @@ useEffect(() => {
       const toolbar = toolbarRef.current;
       if (!drag || !toolbar) return;
 
+      // Ignore tiny pointer jitter so a simple click on the collapsed sphere
+      // does not nudge it. Only a deliberate move turns the press into a drag.
+      if (
+        !drag.moved &&
+        Math.abs(event.clientX - drag.startX) <
+          TOOLBAR_DRAG_THRESHOLD &&
+        Math.abs(event.clientY - drag.startY) <
+          TOOLBAR_DRAG_THRESHOLD
+      ) {
+        return;
+      }
+      drag.moved = true;
+
       const rect = toolbar.getBoundingClientRect();
-      const margin = 12;
-
-      const x = Math.max(
-        margin,
-        Math.min(
-          event.clientX - drag.offsetX,
-          window.innerWidth - rect.width - margin
+      setToolbarPosition(
+        clampToolbarPosition(
+          {
+            x: event.clientX - drag.offsetX,
+            y: event.clientY - drag.offsetY,
+          },
+          rect
         )
       );
-
-      const y = Math.max(
-        margin,
-        Math.min(
-          event.clientY - drag.offsetY,
-          window.innerHeight - rect.height - margin
-        )
-      );
-
-      setToolbarPosition({ x, y });
     }
 
-    function handlePointerUp() {
-      if (!dragStateRef.current) return;
+    function endToolbarDrag() {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      if (drag.captureEl && drag.pointerId != null) {
+        try {
+          drag.captureEl.releasePointerCapture?.(drag.pointerId);
+        } catch {}
+      }
+      // Keep the moved flag alive until the launcher's click handler runs so
+      // a drag does not also expand the toolbar. Only launcher drags emit that
+      // click; a handle drag must not suppress the next launcher click.
+      if (drag.fromLauncher) {
+        dragMovedRef.current = drag.moved;
+      }
       dragStateRef.current = null;
       document.body.classList.remove("is-dragging-toolbar");
+      if (!drag.moved) return;
+
       setToolbarPosition((position) => {
         try {
           localStorage.setItem(
-            accountStorageKey("learning-toolbar-position"),
+            accountStorageKey("learning-toolbar-position-v2"),
             JSON.stringify(position)
           );
         } catch {}
@@ -625,14 +698,45 @@ useEffect(() => {
       });
     }
 
+    // pointercancel / window blur / tab hide can swallow pointerup; without
+    // these the toolbar would stay stuck in the dragging state forever.
     window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointerup", endToolbarDrag);
+    window.addEventListener("pointercancel", endToolbarDrag);
+    window.addEventListener("blur", endToolbarDrag);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    function handleVisibilityChange() {
+      if (document.hidden) endToolbarDrag();
+    }
 
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointerup", endToolbarDrag);
+      window.removeEventListener("pointercancel", endToolbarDrag);
+      window.removeEventListener("blur", endToolbarDrag);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, []);
+
+  // Collapse the expanded toolbar when clicking anywhere outside of it.
+  useEffect(() => {
+    if (!toolbarExpanded) return;
+
+    function handleOutsidePointerDown(event) {
+      const toolbar = toolbarRef.current;
+      if (toolbar && !toolbar.contains(event.target)) {
+        setToolbarExpanded(false);
+      }
+    }
+
+    document.addEventListener("pointerdown", handleOutsidePointerDown);
+    return () =>
+      document.removeEventListener(
+        "pointerdown",
+        handleOutsidePointerDown
+      );
+  }, [toolbarExpanded]);
 
 
 useEffect(() => {
@@ -647,34 +751,13 @@ useEffect(() => {
       const rect =
         toolbar.getBoundingClientRect();
 
-      const margin = 12;
-
-
       setToolbarPosition((position)=>{
 
-        const next = {
-
-          x: Math.max(
-            margin,
-            Math.min(
-              position.x,
-              window.innerWidth -
-                rect.width -
-                margin
-            )
-          ),
-
-          y: Math.max(
-            margin,
-            Math.min(
-              position.y,
-              window.innerHeight -
-                rect.height -
-                margin
-            )
-          ),
-        };
-
+        const next =
+          clampToolbarPosition(
+            position,
+            rect
+          );
 
         if (
           next.x === position.x &&
@@ -682,7 +765,6 @@ useEffect(() => {
         ) {
           return position;
         }
-
 
         return next;
       });
@@ -733,13 +815,40 @@ useEffect(() => {
       offsetY:
         event.clientY - rect.top,
 
+      startX:
+        event.clientX,
+
+      startY:
+        event.clientY,
+
+      moved:
+        false,
+
+      fromLauncher: !!event.currentTarget.classList?.contains(
+        "learning-toolbar-launcher"
+      ),
+
+      captureEl:
+        event.currentTarget,
+
+      pointerId:
+        event.pointerId,
+
     };
 
+    dragMovedRef.current = false;
 
     document.body.classList.add(
       "is-dragging-toolbar"
     );
 
+    // Keep receiving pointer events even if the cursor leaves the handle or
+    // the window; release is handled by endToolbarDrag on up/cancel/blur.
+    try {
+      event.currentTarget.setPointerCapture?.(
+        event.pointerId
+      );
+    } catch {}
 
     event.preventDefault();
 
@@ -1230,7 +1339,11 @@ useEffect(() => {
 
         ref={toolbarRef}
 
-        className="learning-toolbar-floating"
+        className={
+          toolbarExpanded
+            ? "learning-toolbar-floating is-expanded"
+            : "learning-toolbar-floating is-collapsed"
+        }
 
         style={{
 
@@ -1244,82 +1357,120 @@ useEffect(() => {
 
       >
 
-        <div
+        {
+          toolbarExpanded
+            ? (
+              <>
+                <div
 
-          className="learning-toolbar-drag-handle"
+                  className="learning-toolbar-drag-handle"
 
-          onPointerDown={startToolbarDrag}
+                  onPointerDown={startToolbarDrag}
 
-          title="Drag toolbar"
+                  title="Drag toolbar"
 
-        >
+                >
 
-          ⋮⋮
+                  ⋮⋮
 
-        </div>
-
-
-        <div className="learning-toolbar-actions">
-
-
-          <button
-
-            className="learning-tool-button"
-
-            type="button"
-
-            disabled={
-              !article.trim() ||
-              translating
-            }
-
-            onClick={
-              onTranslateArticle
-            }
-
-          >
-
-            <Languages size={17}/>
-
-            {
-              translating
-                ? "Translating..."
-                : "Translate"
-            }
-
-          </button>
+                </div>
 
 
-
-          <button
-
-            className="learning-tool-button"
-
-            type="button"
-
-            disabled={
-              !article.trim() ||
-              analyzing
-            }
-
-            onClick={
-              onAnalyzeArticle
-            }
-
-          >
-
-            <Sparkles size={17}/>
-
-            {
-              analyzing
-                ? "Analyzing..."
-                : "Analyze"
-            }
-
-          </button>
+                <div className="learning-toolbar-actions">
 
 
-        </div>
+                  <button
+
+                    className="learning-tool-button"
+
+                    type="button"
+
+                    disabled={
+                      !article.trim() ||
+                      translating
+                    }
+
+                    onClick={
+                      onTranslateArticle
+                    }
+
+                  >
+
+                    <Languages size={17}/>
+
+                    {
+                      translating
+                        ? "Translating..."
+                        : "Translate"
+                    }
+
+                  </button>
+
+
+
+                  <button
+
+                    className="learning-tool-button"
+
+                    type="button"
+
+                    disabled={
+                      !article.trim() ||
+                      analyzing
+                    }
+
+                    onClick={
+                      onAnalyzeArticle
+                    }
+
+                  >
+
+                    <Sparkles size={17}/>
+
+                    {
+                      analyzing
+                        ? "Analyzing..."
+                        : "Analyze"
+                    }
+
+                  </button>
+
+
+                </div>
+              </>
+            )
+            : (
+              <button
+
+                className="learning-toolbar-launcher"
+
+                type="button"
+
+                title="Drag to move · Click to open learning tools"
+
+                aria-label="Open learning tools"
+
+                aria-expanded="false"
+
+                onPointerDown={startToolbarDrag}
+
+                onClick={() => {
+                  // A drag also emits a click at pointerup; ignore that one so
+                  // repositioning the sphere never opens the toolbar.
+                  if (dragMovedRef.current) {
+                    dragMovedRef.current = false;
+                    return;
+                  }
+                  setToolbarExpanded(true);
+                }}
+
+              >
+
+                <Sparkles size={19}/>
+
+              </button>
+            )
+        }
 
 
       </div>

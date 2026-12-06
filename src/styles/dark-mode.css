@@ -595,6 +595,19 @@
   background: var(--border-color);
 }
 
+[data-theme="dark"] .learning-toolbar-launcher {
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .learning-toolbar-launcher:hover,
+[data-theme="dark"] .learning-toolbar-launcher:focus-visible {
+  color: var(--accent-color);
+}
+
+[data-theme="dark"] .learning-toolbar-launcher:focus-visible {
+  box-shadow: 0 0 0 2px var(--border-accent);
+}
+
 /* Selection Toolbar */
 [data-theme="dark"] .selection-toolbar {
   background: rgba(124, 135, 145, 0.96);

@@ -180,6 +180,57 @@ Floating Learning Toolbar
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.07);
 }
 
+/* Collapsed launcher: a small circular button that expands on click. */
+.learning-toolbar-floating.is-collapsed {
+  width: 46px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.learning-toolbar-launcher {
+  display: inline-grid;
+  place-items: center;
+
+  width: 100%;
+  height: 100%;
+
+  padding: 0;
+
+  border: 0;
+  border-radius: 50%;
+
+  background: transparent;
+  color: #64748b;
+
+  cursor: grab;
+
+  /* Let pointer events drive dragging instead of page scroll / text selection. */
+  touch-action: none;
+  user-select: none;
+
+  transition:
+    color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.learning-toolbar-launcher:hover {
+  color: #2563eb;
+  transform: scale(1.06);
+}
+
+.learning-toolbar-launcher:active {
+  transform: scale(0.96);
+}
+
+.learning-toolbar-launcher:focus-visible {
+  outline: none;
+  color: #2563eb;
+  box-shadow: 0 0 0 2px #dbeafe;
+}
+
 
 /* =========================================================
 Drag Handle
@@ -200,6 +251,9 @@ Drag Handle
   color: #c4cad3;
 
   cursor: grab;
+
+  touch-action: none;
+  user-select: none;
 
   transition:
     color 0.15s ease,
@@ -389,6 +443,11 @@ body.is-dragging-toolbar * {
   cursor: grabbing !important;
 }
 
+/* Keep the sphere at a stable size while it is being dragged. */
+body.is-dragging-toolbar .learning-toolbar-launcher {
+  transform: none;
+}
+
 
 /* =========================================================
 Mobile
@@ -401,6 +460,11 @@ Mobile
     min-height: 42px;
     max-width: calc(100vw - 24px);
     padding: 4px;
+  }
+
+  .learning-toolbar-floating.is-collapsed {
+    min-height: 46px;
+    padding: 0;
   }
 
   .learning-toolbar-drag-handle {
