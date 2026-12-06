@@ -280,7 +280,9 @@ step "3/11 Creating directory structure"
 sudo mkdir -p "$APP_DIR" "$DATA_DIR" "$BACKUP_DIR" "$UPLOAD_DIR" "$LOG_DIR"
 sudo mkdir -p "$APP_DIR/uploads/articles"
 sudo chown -R "$CURRENT_USER:$CURRENT_USER" "$APP_DIR" "$DATA_DIR"
-sudo chmod 755 "$APP_DIR" "$DATA_DIR" "$BACKUP_DIR" "$UPLOAD_DIR" "$LOG_DIR"
+sudo chmod 755 "$APP_DIR" "$DATA_DIR" "$UPLOAD_DIR" "$LOG_DIR"
+# Backups contain full user data: owner-only, never group/world readable.
+sudo chmod 700 "$BACKUP_DIR"
 info "Directories created and owned by $CURRENT_USER"
 
 # ============================================================
@@ -316,6 +318,7 @@ else
   sed -i 's/^PORT=.*/PORT=3000/' "$ENV_FILE"
   sed -i 's|^DATABASE_PATH=.*|DATABASE_PATH=/data/deepread/app.db|' "$ENV_FILE"
   sed -i 's|^GUEST_DATABASE_PATH=.*|GUEST_DATABASE_PATH=/data/deepread/guest.db|' "$ENV_FILE"
+  sed -i 's|^UPLOADS_PATH=.*|UPLOADS_PATH=/data/deepread/uploads|' "$ENV_FILE"
 
   warn "============================================================"
   warn "  REQUIRED: Edit $ENV_FILE and set:"
@@ -333,6 +336,12 @@ if ! grep -q '^GUEST_DATABASE_PATH=' "$ENV_FILE"; then
   printf '\nGUEST_DATABASE_PATH=/data/deepread/guest.db\n' >> "$ENV_FILE"
   chmod 600 "$ENV_FILE"
   info "Added GUEST_DATABASE_PATH=/data/deepread/guest.db"
+fi
+if ! grep -q '^UPLOADS_PATH=' "$ENV_FILE"; then
+  # An existing .env is preserved; tell the operator instead of silently
+  # writing secrets-bearing production config.
+  warn "UPLOADS_PATH is not set in $ENV_FILE — media reads/writes will fall back to the application directory."
+  warn "Add UPLOADS_PATH=$UPLOAD_DIR to $ENV_FILE before serving uploads from $UPLOAD_DIR."
 fi
 
 # Verify required configuration without printing secret values.
@@ -352,6 +361,9 @@ env_key_count() {
 [ "$(env_value DATABASE_PATH)" = "$DB_PATH" ] || error "DATABASE_PATH must be $DB_PATH"
 [ "$(env_value GUEST_DATABASE_PATH)" = "$GUEST_DB_PATH" ] || error "GUEST_DATABASE_PATH must be $GUEST_DB_PATH"
 [ "$DB_PATH" != "$GUEST_DB_PATH" ] || error "Admin and Guest databases must use different paths"
+if grep -q '^UPLOADS_PATH=' "$ENV_FILE"; then
+  [ "$(env_value UPLOADS_PATH)" = "$UPLOAD_DIR" ] || error "UPLOADS_PATH must be $UPLOAD_DIR"
+fi
 grep -q '^OPENAI_API_KEY=your_key$' "$ENV_FILE" && warn "OPENAI_API_KEY still has placeholder value"
 info "Admin and Guest database paths are configured separately"
 
@@ -487,6 +499,7 @@ if systemctl is-active --quiet deepread-deploy.timer; then
 else
     warn "Automatic GitHub deployment timer is not active"
 fi
+
 # PM2 systemd startup for ubuntu user (auto-configures on boot)
 info "Configuring PM2 startup for user: $PM2_USER, home: $PM2_HOME"
 PM2_STARTUP_CMD=$(pm2 startup systemd -u "$PM2_USER" --hp "$PM2_HOME" 2>&1 | grep '^sudo' | tail -1 || true)
@@ -497,6 +510,63 @@ else
   info "PM2 startup already configured or no additional command required"
 fi
 pm2 save
+
+# ============================================================
+# STEP 10c: DAILY DATABASE BACKUP TIMER
+# ============================================================
+step "10c/11 Configuring daily database backup"
+
+BACKUP_SERVICE="${APP_DIR}/deploy/deepread-backup.service"
+BACKUP_TIMER="${APP_DIR}/deploy/deepread-backup.timer"
+BACKUP_SCRIPT="${APP_DIR}/deploy/backup-db.sh"
+
+[ -f "$BACKUP_SERVICE" ] || error "Missing backup service: $BACKUP_SERVICE"
+[ -f "$BACKUP_TIMER" ] || error "Missing backup timer: $BACKUP_TIMER"
+[ -f "$BACKUP_SCRIPT" ] || error "Missing backup script: $BACKUP_SCRIPT"
+
+chmod +x "$BACKUP_SCRIPT"
+sudo chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+
+sudo cp "$BACKUP_SERVICE" /etc/systemd/system/deepread-backup.service
+sudo cp "$BACKUP_TIMER" /etc/systemd/system/deepread-backup.timer
+
+sudo systemctl daemon-reload
+sudo systemctl enable deepread-backup.timer
+sudo systemctl restart deepread-backup.timer
+
+if systemctl is-active --quiet deepread-backup.timer; then
+    info "Daily database backup: ACTIVE (admin + guest, 03:00, retention ${BACKUP_RETENTION:-30})"
+else
+    warn "Daily database backup timer is not active. Check: systemctl status deepread-backup.timer"
+fi
+info "Manual backup: bash deploy/backup-db.sh  |  Run now: sudo systemctl start deepread-backup.service"
+
+# ============================================================
+# STEP 10d: TEMPORARY UPLOAD CLEANUP TIMER
+# ============================================================
+step "10d/11 Configuring temporary upload cleanup"
+
+CLEANUP_SERVICE="${APP_DIR}/deploy/deepread-cleanup.service"
+CLEANUP_TIMER="${APP_DIR}/deploy/deepread-cleanup.timer"
+CLEANUP_SCRIPT="${APP_DIR}/backend/cleanupUploads.js"
+
+[ -f "$CLEANUP_SERVICE" ] || error "Missing cleanup service: $CLEANUP_SERVICE"
+[ -f "$CLEANUP_TIMER" ] || error "Missing cleanup timer: $CLEANUP_TIMER"
+[ -f "$CLEANUP_SCRIPT" ] || error "Missing cleanup script: $CLEANUP_SCRIPT"
+
+sudo cp "$CLEANUP_SERVICE" /etc/systemd/system/deepread-cleanup.service
+sudo cp "$CLEANUP_TIMER" /etc/systemd/system/deepread-cleanup.timer
+
+sudo systemctl daemon-reload
+sudo systemctl enable deepread-cleanup.timer
+sudo systemctl restart deepread-cleanup.timer
+
+if systemctl is-active --quiet deepread-cleanup.timer; then
+    info "Temp upload cleanup: ACTIVE (daily 03:30, TTL ${UPLOAD_TEMP_TTL_HOURS:-24}h)"
+else
+    warn "Temp upload cleanup timer is not active. Check: systemctl status deepread-cleanup.timer"
+fi
+info "Dry run: UPLOADS_PATH=$UPLOAD_DIR node backend/cleanupUploads.js --dry-run"
 
 # ============================================================
 # STEP 11: VERIFY MIHOMO PROXY WORKS

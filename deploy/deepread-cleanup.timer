@@ -1,0 +1,13 @@
+[Unit]
+Description=Remove expired temporary uploads daily at 03:30
+
+[Timer]
+# Explicit frequency: once per day, after the 03:00 database backup.
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=300
+AccuracySec=1min
+Unit=deepread-cleanup.service
+
+[Install]
+WantedBy=timers.target

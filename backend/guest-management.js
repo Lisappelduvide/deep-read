@@ -48,9 +48,42 @@ function getGuestSystemAccount(adminDatabase, guestDatabase, sessions, now = Dat
   };
 }
 
+/**
+ * Read-only consistency diagnostic for the two-database Guest design.
+ *
+ * Policy (no schema changes, no cross-database writes):
+ * - guest_access_settings stays in the Admin database; Guest business data
+ *   stays in the Guest database. Restoring one database NEVER changes the
+ *   other, so a single-database restore can pair current data with an older
+ *   switch value (or vice versa).
+ * - We only report situations that merit operator review. They are warnings,
+ *   not errors: both states can be intentional (e.g. temporarily disabling
+ *   Guest access while keeping its data).
+ */
+function getGuestStateDiagnostics(adminDatabase, guestDatabase) {
+  const isActive = isGuestAccessEnabled(adminDatabase);
+  const guestUsername = String(process.env.GUEST_USERNAME || '').trim();
+  const loginConfigured = Boolean(
+    guestUsername
+    && guestDatabase.prepare('SELECT 1 FROM auth_users WHERE username = ?').get(guestUsername),
+  );
+  const articleCount = Number(
+    guestDatabase.prepare('SELECT COUNT(*) AS n FROM articles').get().n,
+  );
+  const warnings = [];
+  if (isActive && !loginConfigured) {
+    warnings.push('Guest access is enabled but no Guest login is configured.');
+  }
+  if (!isActive && articleCount > 0) {
+    warnings.push('Guest access is disabled while Guest articles still exist.');
+  }
+  return { isActive, loginConfigured, articleCount, warnings };
+}
+
 module.exports = {
   getGuestSystemAccount,
   initializeGuestAccessSettings,
   isGuestAccessEnabled,
   setGuestAccessEnabled,
+  getGuestStateDiagnostics,
 };

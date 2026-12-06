@@ -21,7 +21,13 @@ import UserManagementPage from "./pages/UserManagementPage";
 import AdministratorHomePage from "./pages/AdministratorHomePage";
 import { clearVocabularyCache, fetchVocabulary } from "./api/vocabulary";
 import UserMenu from "./components/ui/UserMenu";
-import { DEFAULT_LOGIN_PATH, getNavigationItems, getRoleRedirect } from "./routing/access";
+import {
+  DEFAULT_LOGIN_PATH,
+  getNavigationItems,
+  getRoleRedirect,
+  isReadingRole,
+  isValidAppRole,
+} from "./routing/access";
 
 import {
   House,
@@ -174,7 +180,7 @@ function LoginScreen({ onLogin }) {
 }
 
 
-function AppRoutes({onLogout, username, role, authenticated}) {
+export function AppRoutes({onLogout, username, role, authenticated}) {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -217,6 +223,17 @@ function AppRoutes({onLogout, username, role, authenticated}) {
   function handleArticleSaved(savedArticle) {
     clearArticleListCache();
     setArticleListVersion((value) => value + 1);
+
+    // Keep the app-level article snapshot in step with the saved payload.
+    // ReaderPage re-mounts whenever the route id changes (new article -> saved
+    // article), and it seeds its editor from these values, so a stale snapshot
+    // here would make the saved article look empty after the route switch.
+    if (savedArticle && typeof savedArticle === "object") {
+      setArticle(savedArticle.content || "");
+      setArticleTitle(savedArticle.title || "");
+      setHighlights(savedArticle.highlights || []);
+      setArticleBlocks(Array.isArray(savedArticle.blocks) ? savedArticle.blocks : []);
+    }
   }
 
   /*
@@ -226,7 +243,7 @@ function AppRoutes({onLogout, username, role, authenticated}) {
    */
 
     useEffect(() => {
-      if (!authenticated || role === "administrator") {
+      if (!authenticated || !isReadingRole(role)) {
         setHomeArticles([]);
         return;
       }
@@ -264,7 +281,7 @@ function AppRoutes({onLogout, username, role, authenticated}) {
  */
 
 useEffect(() => {
-  if (!authenticated || role === "administrator") {
+  if (!authenticated || !isReadingRole(role)) {
     setHomeWords([]);
     return;
   }
@@ -521,6 +538,29 @@ function AuthenticatedApp({ auth, onLogout }) {
   );
 }
 
+function ForbiddenScreen({ onLogout }) {
+  const navigate = useNavigate();
+
+  function handleLogout() {
+    // Return to the login route first; logout() clears the authenticated
+    // state and unmounts this screen without mounting any reading component.
+    navigate(DEFAULT_LOGIN_PATH, { replace: true });
+    onLogout();
+  }
+
+  return (
+    <main className="auth-screen access-denied" role="alert">
+      <section className="auth-form">
+        <h1>Access denied</h1>
+        <p>This account has no valid application role.</p>
+        <button type="button" className="auth-submit" onClick={handleLogout}>
+          Log out
+        </button>
+      </section>
+    </main>
+  );
+}
+
 
 export default function App() {
   /*
@@ -592,7 +632,11 @@ export default function App() {
           <p>Loading...</p>
         </main>
       ) : auth.authenticated ? (
-        <AuthenticatedApp auth={auth} onLogout={logout} />
+        isValidAppRole(auth.role) ? (
+          <AuthenticatedApp auth={auth} onLogout={logout} />
+        ) : (
+          <ForbiddenScreen onLogout={logout} />
+        )
       ) : (
         <LoginScreen
           onLogin={(userId, username, role) => {

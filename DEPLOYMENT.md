@@ -3,7 +3,9 @@
 > Version: 2.0  
 > Target Environment: Ubuntu 24.04 LTS / Node.js 22 / React + Vite / Express / SQLite / PM2 / Nginx  
 > Maintainer: DevOps Team  
-> Last Updated: 2025-08-19
+> Last Updated: 2026-12-06 (accuracy review; deployment procedures unchanged)
+
+This handbook covers deployment and operations only. Technical documentation (architecture, database design, configuration, API, features, implementation and testing) lives in [`docs/`](docs/); start from [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Recovery procedures are in [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md).
 
 ---
 
@@ -22,6 +24,9 @@
 11. [Health Checks](#11-health-checks)
 12. [Troubleshooting](#12-troubleshooting)
 13. [Production Operations Standards](#13-production-operations-standards)
+14. [HTTP/IP Environment Compatibility](#14-httpip-environment-compatibility)
+15. [Mihomo External Image Proxy](#15-mihomo-external-image-proxy)
+16. [Appendix: Quick Reference Card](#appendix-quick-reference-card)
 
 ---
 
@@ -140,6 +145,8 @@ ssh -T git@github.com
     │   ├── import-db.sh
     │   ├── backup-db.sh
     │   ├── restore-db.sh
+    │   ├── deepread-backup.service
+    │   ├── deepread-backup.timer
     │   ├── migrate.sh
     │   ├── check.sh
     │   ├── ecosystem.config.cjs
@@ -154,10 +161,13 @@ ssh -T git@github.com
 ├── app.db-shm                    # Shared memory
 ├── uploads/                      # User uploads
 │   └── articles/
-├── backups/                      # Database backups (auto-retain latest 30)
-│   ├── app-20240115T030000Z.db
-│   ├── app-pre-import-*.db
-│   └── app-pre-restore-*.db
+├── backups/                      # Database backups (700, auto-retain latest 30 per DB)
+│   ├── admin-20240115T030000123Z.db
+│   ├── guest-20240115T030000456Z.db
+│   ├── app-*.db                  # Legacy single-database backups (never auto-pruned)
+│   ├── pre-import-*.db           # Safety snapshots (never auto-pruned)
+│   └── safety/
+│       └── pre-restore-*.db      # Safety snapshots taken before each restore
 └── logs/                         # PM2 logs
     ├── pm2-out.log
     └── pm2-error.log
@@ -180,7 +190,8 @@ deploy/migrations/                # Database migration scripts
 | `/data/deepread` | ubuntu:ubuntu | 755 | Data root |
 | `/data/deepread/app.db` | ubuntu:ubuntu | 644 | Database file |
 | `/data/deepread/guest.db` | ubuntu:ubuntu | 644 | Guest database file |
-| `/data/deepread/backups` | ubuntu:ubuntu | 755 | Backup directory |
+| `/data/deepread/backups` | ubuntu:ubuntu | 700 | Backup directory (owner-only: contains full user data) |
+| `/data/deepread/backups/*.db` | ubuntu:ubuntu | 600 | Backup files |
 | `/data/deepread/uploads` | ubuntu:ubuntu | 755 | Uploads directory |
 | `/data/deepread/logs` | ubuntu:ubuntu | 755 | Logs directory |
 | `/opt/deepread/app/.env` | ubuntu:ubuntu | 600 | Sensitive config |
@@ -344,7 +355,7 @@ bash deploy/update.sh [branch-name]
 
 1. Fetch and fast-forward the selected branch.
 2. Install root and backend dependencies.
-3. Back up the Admin database. A missing or invalid backup stops the update.
+3. Back up the Admin **and** Guest databases (`backup-db.sh` → `backup.js`). A missing or invalid backup stops the update.
 4. Stop PM2 if it is running, then apply only pending Admin database migrations.
 5. Check whether an active Administrator exists; warn if none, but never initialize or reset one.
 6. Build the frontend.
@@ -380,20 +391,38 @@ bash deploy/install.sh
 
 ### 7.1 Backup Database
 
+Backups are produced by `backend/scripts/backup.js` (the single implementation);
+`deploy/backup-db.sh` is a thin wrapper that resolves paths and enforces `umask 077`.
+Both databases are always backed up together in one run.
+
 ```bash
-# Manual backup
+# Manual backup (admin + guest in one run)
 bash deploy/backup-db.sh
 
-# Scheduled backup (crontab -e)
-# Daily at 3 AM
-0 3 * * * /opt/deepread/app/deploy/backup-db.sh >> /data/deepread/logs/backup.log 2>&1
+# Scheduled backup: systemd timer installed by deploy/install.sh
+systemctl list-timers deepread-backup.timer
+sudo systemctl start deepread-backup.service   # run one backup now
+journalctl -u deepread-backup.service -n 50    # inspect the last run
 ```
 
 **Backup Features**:
-- Uses SQLite `.backup` command (WAL-mode online hot backup)
-- Auto-timestamped: `app-20240115T030000Z.db`
-- Auto-verifies `PRAGMA integrity_check`
-- Auto-retains latest 30, purges older
+- Opens each source **read-only** and uses SQLite's online backup API (WAL-safe; the live database is never modified)
+- Verifies `PRAGMA integrity_check` on the **source before** and on the **result after** the copy
+- Dual database: `admin-<stamp>.db` and `guest-<stamp>.db`, timestamps at millisecond precision
+- Files are written `600` in a `700` directory (`umask 077`), never group/world readable
+- Retention: latest 30 per database (`BACKUP_RETENTION`, `0` disables pruning)
+- Retention **never** deletes `pre-restore-*`, `pre-import-*`, `safety/`, or legacy `app-*.db` files
+- Exit code is non-zero if **either** database fails; a partial run is reported as `RESULT: FAILED`, never as success
+
+Schedule (installed by `install.sh`, survives `update.sh`):
+
+| Unit | Value |
+|------|-------|
+| `deepread-backup.timer` | `OnCalendar=*-*-* 03:00:00`, `Persistent=true` (runs a missed backup after boot) |
+| `deepread-backup.service` | `Type=oneshot`, `User=ubuntu`, `UMask=0077` |
+
+> Do not add a duplicate cron entry for backups. The timer is the single scheduler;
+> a second scheduler would produce two backups per night and skew retention.
 
 ### 7.2 Import External Database
 
@@ -417,21 +446,67 @@ bash deploy/import-db.sh /tmp/app.db
 ### 7.3 Restore from Backup
 
 ```bash
-# Interactive backup selection
+# Interactive backup selection (admin by default)
 bash deploy/restore-db.sh
 
-# Or specify backup file
-bash deploy/restore-db.sh /data/deepread/backups/app-20240115T030000Z.db
+# Restore the guest database
+bash deploy/restore-db.sh --target guest
+
+# Or specify a backup file
+bash deploy/restore-db.sh /data/deepread/backups/admin-20240115T030000123Z.db
+
+# Restoring a backup taken before migrations 001/002
+bash deploy/restore-db.sh /data/deepread/backups/admin-20240115T030000123Z.db --allow-legacy-schema
 ```
 
-**Restore Flow**:
-1. List available backups for selection
-2. Stop PM2
-3. Auto-backup current DB (`app-pre-restore-<ts>.db`)
-4. Copy backup file over
-5. Clean WAL/SHM
-4. Verify integrity
-5. Restart PM2 + health check
+**Restore Flow** (`backend/scripts/restore.js`, driven by `deploy/restore-db.sh`):
+1. Refuse a mislabelled backup (`guest-*` into the admin database, or the reverse)
+2. Validate the **source** before anything is touched: file exists, `integrity_check`, required tables (`articles`, `article_blocks`, `vocabulary`, `auth_users`), and the admin column checks (`articles.user_id`, `auth_users.role/is_active`)
+3. Refuse to run while the application still answers on `127.0.0.1:3000` (the shell wrapper stops PM2 first; `--force` is only for an already-stopped app)
+4. Checkpoint the current database and write a **safety snapshot** to `backups/safety/pre-restore-<stamp>.db` (600)
+5. Copy the backup to `<db>.restore-<stamp>.tmp` in the target directory, re-validate it, then rename it into place (no copy over a live database)
+6. Remove stale `-wal`/`-shm` belonging to the replaced file
+7. Health check: `integrity_check` + `SELECT COUNT(*) FROM articles`, then restart PM2 and poll `/api/health` (10 attempts)
+8. On any failure after replacement, roll back automatically; if the post-restart health check fails, `restore-db.sh` restores the safety snapshot and reports the path
+
+The old database is kept as `<db>.displaced-<stamp>` until the restored file passes verification, then deleted. Temporary and displaced files are always cleaned up.
+
+**Dual-database consistency boundary**: `admin.db` and `guest.db` are independent SQLite files with no shared transaction. A backup therefore captures each database at a slightly different instant, and a restore always applies to **one** target database. Restoring `admin` does not touch `guest` and vice versa. Restoring both means running the command twice; between the two runs the pair is temporarily from different points in time. Content that spans both databases (for example a shared image referenced by an admin and a guest article) is not repaired by a restore — verify uploads separately.
+
+**Guest switch policy (R7-1)**: `guest_access_settings.is_active` deliberately remains in the Admin database while Guest articles live in the Guest database. No schema migration or cross-database write is performed. A single-database restore never changes the other database, so after restoring `guest` the switch still has the Admin database's value, and after restoring `admin` the switch comes from that backup while Guest data is current. `restore-db.sh` prints this warning after every successful restore; `check.sh` warns when Guest access is disabled while Guest articles still exist. Operators must review the pairing before reopening Guest access. A future coordinated dual-database restore would need its own migration/rollback design and is out of scope for this batch.
+
+> **Full recovery runbook**: for backup layout and naming, the non-atomic dual-database restore order, post-restore layered health checks (`verify-restore.js`), uploads handling, rollback, and the production verification checklist, see [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md) and [`docs/PRODUCTION_VERIFICATION.md`](docs/PRODUCTION_VERIFICATION.md).
+
+### 7.4 Upload Paths and Temporary File Cleanup
+
+Production must set `UPLOADS_PATH=/data/deepread/uploads` in `.env`. The application, media routes, upload/delete handlers and the cleanup script all resolve the directory through `backend/paths.js`; without the variable, local development falls back to `<project>/uploads`, which is **not** where nginx serves uploads from on a production host. `install.sh` writes the variable into newly generated `.env` files; for an existing `.env` it only warns (it never rewrites secrets-bearing config).
+
+| Setting | Production | Local default |
+|---|---|---|
+| `UPLOADS_PATH` | `/data/deepread/uploads` | `<project>/uploads` |
+| `DATABASE_PATH` | `/data/deepread/app.db` | `<project>/data/app.db` |
+| `GUEST_DATABASE_PATH` | `/data/deepread/guest.db` | `<project>/data/guest.db` |
+
+Admin and Guest database paths are validated at process start (resolved, symlink-aware, case-insensitive on Windows, hard-link aware). If both resolve to the same physical file, startup is refused **before** any database is opened or migrated.
+
+`backend/cleanupUploads.js` removes only expired files under `uploads/temp/`, `uploads/users/<id>/temp/` and `uploads/guest/<id>/temp/`. It scans both databases read-only and skips any file still referenced by an article or image block, skips files younger than the retention window, and never follows symlinks. One file's failure does not stop the rest; the summary reports scanned / deleted / skipped-referenced / skipped-recent / failed counts.
+
+| Unit | Value |
+|---|---|
+| `deepread-cleanup.timer` | `OnCalendar=*-*-* 03:30:00`, `Persistent=true` (after the 03:00 database backup) |
+| `deepread-cleanup.service` | `Type=oneshot`, `User=ubuntu`, `UMask=0077`, runs `backend/cleanupUploads.js` |
+
+Default retention is **24 hours** (`UPLOAD_TEMP_TTL_HOURS`, configurable). Manual dry run, which changes nothing:
+
+```bash
+cd /opt/deepread/app
+UPLOADS_PATH=/data/deepread/uploads node backend/cleanupUploads.js --dry-run
+# Optional: --ttl-hours 48
+sudo systemctl start deepread-cleanup.service   # run a real cleanup now
+journalctl -u deepread-cleanup.service -n 50
+```
+
+`bash deploy/check.sh` reports whether the cleanup timer is installed/active and whether `UPLOADS_PATH` matches the production uploads directory. `update.sh` does not touch either timer, so updates never disable backup or cleanup scheduling.
 
 ---
 
@@ -585,7 +660,6 @@ pm2 list  # Should show deepread online
 ```nginx
 server {
     listen 80;
-    listen [::]:80;
     server_name _;
 
     # Block sensitive paths
@@ -594,14 +668,30 @@ server {
         return 404;
     }
 
-    # Serve uploads directly
-    location /uploads/ {
-        alias /data/deepread/uploads/;
-        expires 30d;
-        add_header Cache-Control "public, immutable";
+    # API — reverse proxy to backend (127.0.0.1:3000)
+    location /api/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+        proxy_connect_timeout 10s;
     }
 
-    # Reverse proxy to backend (127.0.0.1:3000)
+    # Uploads — MUST also be reverse-proxied to Node, never served by alias/root.
+    # Node enforces session + ownership + DB-reference checks before serving a file.
+    location /uploads/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # SPA — all other requests go to Node (serves dist/index.html)
     location / {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
@@ -609,11 +699,11 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
     }
 }
 ```
+
+> **安全约束（不可更改）**：`/uploads/` 必须使用 `proxy_pass` 交给 Node，绝不可改成 Nginx `alias` / `root` 静态暴露。当前媒体读取在 `backend/server.js:2156–2252` 执行三重校验——有效会话、请求身份与 `namespace/<userId>` 匹配、数据库 `article_blocks` 中存在引用；旧版 `/uploads/articles/...` 路由同样要求会话与引用且拒绝管理员和 Guest。若用 `alias` 绕过 Node，任何知道 URL 的匿名访问者都能读取用户上传的图片。`deploy/nginx.conf:29–36` 是权威配置。
 
 ### 10.3 Common Operations
 
@@ -790,10 +880,10 @@ pm2 restart deepread
 | Scenario | Recommended Command |
 |----------|---------------------|
 | **Code Update** | `bash deploy/update.sh` |
-| **Database Backup** | `bash deploy/backup-db.sh` (daily cron) |
-| **Health Inspection** | `bash deploy/check.sh` (daily/weekly) |
+| **Database Backup** | `bash deploy/backup-db.sh` (systemd timer runs it daily at 03:00) |
+| **Health Inspection** | `bash deploy/check.sh` (daily/weekly; reports backup timer + newest backup) |
 | **Database Import** | `bash deploy/import-db.sh /path/to/db` |
-| **Restore from Backup** | `bash deploy/restore-db.sh` |
+| **Restore from Backup** | `bash deploy/restore-db.sh [--target guest]` |
 | **Manual Migration** | `bash deploy/migrate.sh` |
 | **View Logs** | `pm2 logs deepread` |
 | **Reload App** | `pm2 reload deepread --update-env` |
@@ -809,6 +899,7 @@ pm2 restart deepread
 | `systemctl start/stop deepread` | Node app not managed by systemd directly | `pm2 start/stop/reload deepread` |
 | Direct `cp` overwrite `app.db` | Corrupts WAL/SHM → DB corruption | `bash deploy/import-db.sh` or `restore-db.sh` |
 | Edit `.env` without PM2 reload | Env vars not applied | `pm2 reload deepread --update-env` |
+| Run `deploy/reset-db.sh` as routine maintenance | **Permanently deletes the production database**; see §13.4 | Back up with `backup-db.sh`; restore with `restore-db.sh` |
 
 ### 13.3 Change Management Guidelines
 
@@ -817,6 +908,31 @@ pm2 restart deepread
 3. **Secrets only in server `.env`**: Never commit to Git, permissions 600
 4. **Regular audits**: Daily `check.sh` + backup log review
 5. **Document major ops**: Record time, operator, reason for imports, restores, migrations
+
+### 13.4 `deploy/reset-db.sh` — permanent database deletion (EXTREME CAUTION)
+
+`deploy/reset-db.sh` is **not** a maintenance or recovery tool. It permanently deletes the configured production database (`DATABASE_PATH`, default `/data/deepread/app.db`) together with its `-wal` and `-shm` sidecars. All articles, vocabulary, highlights, tags, analysis caches and translation caches in that database are lost. It does **not** delete the Guest database, and it does **not** restore anything.
+
+Behavior of the script as implemented (`deploy/reset-db.sh:1–70`):
+
+| Step | Behavior |
+|---|---|
+| Pre-check | Warns if the `deepread` PM2 process is still running; it does **not** stop it for you |
+| Confirmation 1 | Requires typing today's date in `YYYY-MM-DD` |
+| Confirmation 2 | Requires typing the literal string `DELETE ALL DATA` |
+| Safety copy | Writes `<BACKUP_ROOT>/pre-reset-<UTC stamp>.db` via plain `cp` (default `/data/deepread/backups`) |
+| Deletion | `rm -f` the database and its `-wal` / `-shm` files |
+| After deletion | The next application start re-creates an **empty** database; the administrator must be bootstrapped again |
+
+Mandatory prerequisites before this script may be considered:
+
+1. **A verified backup taken with the supported tool**: run `bash deploy/backup-db.sh` first and confirm `RESULT: OK` for **both** Admin and Guest databases. The script's own `cp` safety copy is a last resort, not a substitute for a verified online backup (it does not use SQLite's backup API and does not run `integrity_check`).
+2. **A recorded rollback path**: note the exact `pre-reset-*.db` file path printed by the script and verify it with `node backend/scripts/verify-restore.js --database-path <file> --role admin` before proceeding.
+3. **A maintenance window with the application stopped**: `pm2 stop deepread` first. Deleting a live WAL database is unsafe.
+4. **Explicit authorization**: this is a destructive, irreversible operation. It must be approved and recorded (time, operator, reason) like any other major change.
+5. **A plan to bootstrap an Administrator** after restart, because the reset removes all accounts.
+
+If the goal is to replace data rather than erase it, use `bash deploy/import-db.sh /path/to/db` or `bash deploy/restore-db.sh <backup-file>` instead — both keep a rollback path and never leave the application without accounts.
 
 ---
 
@@ -909,6 +1025,8 @@ DeepRead's article editor supports pasting web content with images. When users p
 
 The Node.js backend **must download these images server-side** and save them to local storage (`/uploads/articles/`). Without a proxy, downloads from foreign IPs often timeout or fail.
 
+> **当前实现核对（2026-12-06）**：远程图片下载由 `backend/remote-image-guard.js` 实现——解析全部 DNS 记录、校验均为公网 IP，再用 Undici 自定义连接器**固定到已校验 IP** 建立连接，逐级校验重定向（最多 3 跳），防止 DNS rebinding。该实现**不读取** PM2 配置的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`；一旦设置 `IMAGE_DOWNLOAD_PROXY`，下载会直接返回 `PROXY_NOT_SUPPORTED` 并被禁用（`backend/remote-image-guard.js:388–397`）。因此下节的 Mihomo 代理链路描述的是历史部署环境，不代表当前图片下载路径；代理变量在生产环境的实际影响仍属待验证项，见 [`docs/PRODUCTION_VERIFICATION.md`](docs/PRODUCTION_VERIFICATION.md)。
+
 ### 15.2 Image Download Flow
 
 ```
@@ -920,9 +1038,9 @@ For each image:
   - data: URL → direct upload
   - http(s): URL → POST /api/articles/images/from-url
        ↓
-Backend fetches via Node.js fetch()
+Backend fetches via SSRF-guarded fetch (pinned public IP)
        ↓
-Mihomo proxy (127.0.0.1:7890) → Foreign CDN
+Foreign CDN (direct connection; HTTP_PROXY vars are NOT used)
        ↓
 Image processed (sharp → WebP)
        ↓

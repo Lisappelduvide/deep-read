@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, useNavigate, useLocation } from "react-router-dom";
+import { useParams, useNavigate, useLocation, useNavigationType } from "react-router-dom";
 import {
   ArrowLeft,
   ChevronDown,
@@ -7,7 +7,7 @@ import {
   ChevronRight,
   Languages,
   Pencil,
-  X,
+  Broom,
 } from "lucide-react";
 
 import {
@@ -34,6 +34,7 @@ import Reader from "../components/reader/Reader";
 import ConfirmModal from "../components/ui/ConfirmModal";
 import { Trash2 } from "lucide-react";
 import { accountStorageKey } from "../utils/storage";
+import { canSyncVocabularyToEudic } from "../routing/access";
 
 
 function structureTokens(value) {
@@ -534,7 +535,7 @@ function StudyResults({
             type="button"
             onClick={onClear}
           >
-            <Trash2 size={12} />
+            <Broom size={12} />
             Clear
           </button>
 
@@ -557,8 +558,8 @@ function StudyResults({
             />
 
             {collapsed
-              ? "Show Analyze"
-              : "Hide Analyze"}
+              ? "Show"
+              : "Hide"}
           </button>
         </div>
       </div>
@@ -820,16 +821,16 @@ function StudyResults({
           )}
         </section>
 
-        {normalized.phrases.length ? (
-          <section className="panel-section">
-            <p className="eyebrow">
-              Phrase study
-            </p>
+        <section className="panel-section">
+          <p className="eyebrow">
+            Phrase study
+          </p>
 
-            <h2>
-              Phrase &amp; Collocation
-            </h2>
+          <h2>
+            Phrase &amp; Collocation
+          </h2>
 
+          {normalized.phrases.length ? (
             <div className="phrase-list">
               {normalized.phrases.map(
                 (phrase, index) => (
@@ -868,8 +869,13 @@ function StudyResults({
                 )
               )}
             </div>
-          </section>
-        ) : null}
+          ) : (
+            <p className="panel-empty">
+              No phrase analysis was
+              returned.
+            </p>
+          )}
+        </section>
       </div>
     </section>
   );
@@ -947,6 +953,9 @@ export default function ReaderPage({
   const [sourceMetadataState, setSourceMetadataState] = useState(() => normalizeSourceMetadata());
   const [highlightsState, setHighlightsState] = useState(highlights || []);
   const [blocksState, setBlocksState] = useState(blocks || []);
+  // Version of the article currently on screen. A draft written against an
+  // older version must not be offered as recoverable work.
+  const [articleUpdatedAt, setArticleUpdatedAt] = useState("");
 
   const [fontSize, setFontSize] =
   useState(() => {
@@ -967,12 +976,37 @@ useEffect(() => {
 
 const { id } = useParams();
 const location = useLocation();
+const navigate = useNavigate();
+const navigationType = useNavigationType();
 
 
 const isNewArticle =
   location.pathname === "/articles/new" || id === "new";
 
 const articleId = isNewArticle ? null : id;
+
+// New articles have no server id until the first successful save. Once the
+// backend assigns one it is recorded here, so that a save issued before the
+// route has switched to /articles/:id still targets the same article instead
+// of asking the backend to create a second one.
+const savedArticleIdRef = useRef(null);
+
+/** Id to send with a save: the URL id, or the id assigned by a previous save. */
+const currentSaveTargetId = useCallback(
+  () => articleId || savedArticleIdRef.current || null,
+  [articleId]
+);
+
+// A save can resolve after the user has already left the page. The route must
+// not be rewritten in that case, or the reader would be pulled back into an
+// article they deliberately navigated away from.
+const isMountedRef = useRef(true);
+useEffect(() => {
+  isMountedRef.current = true;
+  return () => {
+    isMountedRef.current = false;
+  };
+}, []);
 
 // Extract highlight info from location state (passed from Notes page)
 const [initialHighlightId, setInitialHighlightId] = useState(null);
@@ -1029,7 +1063,12 @@ useEffect(() => {
   let active = true;
   setArticleLoadState({ articleId, status: "loading", error: "" });
 
-  const preloadedArticle = location.state?.article;
+  // A POP navigation (browser back / forward) replays a historical snapshot of
+  // the route state. That snapshot may predate the newest save, so rendering it
+  // would show stale content and let the next save write the old body back over
+  // the current one. Only non-traversal navigations may preload from state.
+  const preloadedArticle =
+    navigationType === "POP" ? null : location.state?.article;
   if (
     String(preloadedArticle?.id) === String(articleId) &&
     typeof preloadedArticle.content === "string" &&
@@ -1040,6 +1079,7 @@ useEffect(() => {
     setSourceMetadataState(normalizeSourceMetadata(preloadedArticle.sourceMetadata));
     setHighlightsState(preloadedArticle.highlights || []);
     setBlocksState(preloadedArticle.blocks);
+    setArticleUpdatedAt(preloadedArticle.updatedAt || "");
     setArticleLoadState({ articleId, status: "loaded", error: "" });
     return () => {
       active = false;
@@ -1055,6 +1095,7 @@ useEffect(() => {
       setSourceMetadataState(normalizeSourceMetadata(fullArticle.sourceMetadata));
       setHighlightsState(fullArticle.highlights || []);
       setBlocksState(fullArticle.blocks || []);
+      setArticleUpdatedAt(fullArticle.updatedAt || "");
       setArticleLoadState({ articleId, status: "loaded", error: "" });
     } catch (error) {
       if (!active) return;
@@ -1071,7 +1112,7 @@ useEffect(() => {
   return () => {
     active = false;
   };
-}, [articleId, location.state]);
+}, [articleId, location.state, navigationType]);
 
 // Scroll to top when article content first loads
 useEffect(() => {
@@ -1093,6 +1134,7 @@ useEffect(() => {
     setSourceMetadataState(normalizeSourceMetadata());
     setHighlightsState([]);
     setBlocksState([]);
+    setArticleUpdatedAt("");
     setAnalysis(null);
     setTranslations(null);
     setSaveMessage("");
@@ -1468,52 +1510,78 @@ function resetFont() {
   async function saveCurrentArticle(
     draft = {}
   ) {
+    setSaveMessage("");
+
+    const payload = {
+      id: currentSaveTargetId(),
+      title: articleTitleState,
+
+      content:
+        typeof draft.content === "string"
+          ? draft.content
+          : articleContent,
+
+      highlights: highlightsState,
+
+      sourceMetadata: sourceMetadataState,
+
+      blocks: Array.isArray(draft.blocks)
+        ? draft.blocks
+        : blocksState.length
+          ? blocksState
+          : undefined,
+    };
+
+    let savedArticle;
+
     try {
-      setSaveMessage("");
-
-      const payload = {
-        id: articleId,
-        title: articleTitleState,
-
-        content:
-          typeof draft.content === "string"
-            ? draft.content
-            : articleContent,
-
-        highlights: highlightsState,
-
-        sourceMetadata: sourceMetadataState,
-
-        blocks: Array.isArray(draft.blocks)
-          ? draft.blocks
-          : blocksState.length
-            ? blocksState
-            : undefined,
-      };
-
-
-      const savedArticle =
-        await saveArticle(
-          payload
-        );
-
-
-      onArticleSaved(savedArticle);
-
-      setSaveMessage(
-        "Article saved in your library."
+      savedArticle = await saveArticle(
+        payload
       );
-
-      // Exit edit mode after saving existing article
-      if (!isNewArticle) {
-        setIsEditing(false);
-      }
-
     } catch (err) {
       setSaveMessage(
           "Unable to save article."
       );
+      // Re-throw so the caller can tell a failed save from a successful one.
+      // Swallowing it here made the editor clear the draft and collapse even
+      // though nothing had been persisted.
+      throw err;
     }
+
+    onArticleSaved(savedArticle);
+
+    setSaveMessage(
+      "Article saved in your library."
+    );
+
+    // The saved copy is the new version of this article. Without this the page
+    // would keep the version it loaded, and a draft written after the save
+    // would look older than the server copy on the next visit and be dropped.
+    if (savedArticle?.updatedAt) {
+      setArticleUpdatedAt(savedArticle.updatedAt);
+    }
+
+    // A new article only gets its server id on the first successful save.
+    // Switch the route to /articles/:id and store the saved snapshot in the
+    // history entry, so every later save and highlight targets that article
+    // instead of creating a duplicate.
+    const savedId = savedArticle?.id;
+    if (savedId && String(savedId) !== String(articleId || "")) {
+      savedArticleIdRef.current = savedId;
+      if (isMountedRef.current) {
+        navigate(`/articles/${savedId}`, {
+          replace: true,
+          state: { article: savedArticle },
+        });
+      }
+    }
+
+    // Exit edit mode after saving existing article
+    if (!isNewArticle) {
+      setIsEditing(false);
+    }
+
+    return savedArticle;
   }
 
 
@@ -1524,7 +1592,7 @@ function resetFont() {
 
       const savedArticle =
         await saveArticle({
-          id: articleId,
+          id: currentSaveTargetId(),
           title: articleTitleState,
           content: articleContent,
           highlights: newHighlights,
@@ -1541,7 +1609,7 @@ function resetFont() {
         err
       );
     }
-  }, [articleId, articleTitleState, articleContent, highlightsState, sourceMetadataState, onArticleSaved]);
+  }, [currentSaveTargetId, articleTitleState, articleContent, highlightsState, sourceMetadataState, onArticleSaved]);
 
   const removeUnderline = useCallback(async (underlineId) => {
     try {
@@ -1550,7 +1618,7 @@ function resetFont() {
       );
       const savedArticle =
         await saveArticle({
-          id: articleId,
+          id: currentSaveTargetId(),
           title: articleTitleState,
           content: articleContent,
           highlights: newHighlights,
@@ -1565,7 +1633,7 @@ function resetFont() {
         err
       );
     }
-  }, [articleId, articleTitleState, articleContent, highlightsState, sourceMetadataState, onArticleSaved]);
+  }, [currentSaveTargetId, articleTitleState, articleContent, highlightsState, sourceMetadataState, onArticleSaved]);
 
 
   const updateUnderline = useCallback(async (underlineId, changes) => {
@@ -1578,7 +1646,7 @@ function resetFont() {
       );
       const savedArticle =
         await saveArticle({
-          id: articleId,
+          id: currentSaveTargetId(),
           title: articleTitleState,
           content: articleContent,
           highlights: newHighlights,
@@ -1593,7 +1661,7 @@ function resetFont() {
           "Unable to update underline."
       );
     }
-  }, [articleId, articleTitleState, articleContent, highlightsState, sourceMetadataState, onArticleSaved]);
+  }, [currentSaveTargetId, articleTitleState, articleContent, highlightsState, sourceMetadataState, onArticleSaved]);
 
   const handleTranslate = useCallback(async () => {
     if (translations) {
@@ -1825,8 +1893,9 @@ async function saveSelectedWord() {
 
     setSaved(true);
 
-    // Only admin accounts sync to Eudic
-    if (role !== "admin") {
+    // Eudic sync is disabled for every role by product decision. The shared
+    // guard mirrors the server's 403 contract, so no request is ever sent.
+    if (!canSyncVocabularyToEudic(role)) {
       setSynced(false);
       setSyncMessage("Saved to Vocabulary.");
       return;
@@ -1867,6 +1936,7 @@ async function saveSelectedWord() {
           onSourceMetadataChange={setSourceMetadataState}
           articleId={articleId}
           articleLoading={articleLoading}
+          articleUpdatedAt={articleUpdatedAt}
           fontSize={fontSize}
           setFontSize={setFontSize}
           blocks={blocksState}
@@ -2229,8 +2299,8 @@ async function saveSelectedWord() {
                   />
 
                   {translationCollapsed
-                    ? "Show Translation"
-                    : "Hide Translation"}
+                    ? "Show"
+                    : "Hide"}
                 </button>
               </div>
 

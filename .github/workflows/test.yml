@@ -1,0 +1,39 @@
+name: test
+
+# Stage 01 CI: install -> lint -> full test suite.
+# Security constraints:
+#   - No real secrets are supplied; the backend test helper sets isolated test
+#     env vars and neutralizes all external API credentials before loading any
+#     database or server module (see backend/test/helpers/test-db.js).
+#   - Backend tests bind an ephemeral port on 127.0.0.1 only.
+#   - No production database is created or accessed; no build artifacts are
+#     generated; no files are committed from CI.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install backend dependencies
+        run: npm --prefix backend ci
+
+      - name: Lint (oxlint)
+        run: npm run lint
+
+      - name: Run full test suite (frontend + backend)
+        run: npm test

@@ -5,7 +5,7 @@ const dotenv = require("dotenv");
 const https = require("https");
 const crypto = require("crypto");
 const sharp = require("sharp");
-const { ProxyAgent } = require("undici");
+const { downloadRemoteImage, RemoteImageError } = require("./remote-image-guard");
 
 function generateId(prefix = 'id') {
   // Avoid crypto.randomUUID() because some runtimes/polyfills may not expose it.
@@ -23,8 +23,10 @@ function generateId(prefix = 'id') {
 
 const path = require("path");
 const fs = require("fs");
+const { resolveUploadsBase } = require("./paths");
 
-const uploadsBase = path.resolve(process.env.UPLOADS_PATH || path.resolve(__dirname, "..", "uploads"));
+// Shared with the cleanup script: one resolver for every media read/write path.
+const uploadsBase = resolveUploadsBase();
 const legacyUploadsRoot = path.join(uploadsBase, "articles");
 fs.mkdirSync(uploadsBase, { recursive: true });
 
@@ -104,11 +106,19 @@ function normalizeArticleBlocks(articleId, blocks) {
   }
   return blocks
     .filter((block) => block && (block.type === 'text' || block.type === 'image') && typeof block.content === 'string')
-    .map((block) => ({ id: block.id || generateId('block'), type: block.type, content: block.content, sort_order: Number.isFinite(Number(block.sort_order)) ? Number(block.sort_order) : 0 }));
+    .map((block) => ({
+      id: block.id || generateId('block'),
+      type: block.type,
+      content: block.content,
+      thumbnail: block.type === 'image' && typeof block.thumbnail === 'string' && block.thumbnail
+        ? block.thumbnail
+        : null,
+      sort_order: Number.isFinite(Number(block.sort_order)) ? Number(block.sort_order) : 0,
+    }));
 }
 
 function getArticleBlocks(articleId) {
-  const rows = db.prepare('SELECT id, type, content, sort_order, created_at FROM article_blocks WHERE article_id = ? ORDER BY sort_order ASC, rowid ASC').all(articleId);
+  const rows = db.prepare('SELECT id, type, content, thumbnail, sort_order, created_at FROM article_blocks WHERE article_id = ? ORDER BY sort_order ASC, rowid ASC').all(articleId);
   if (rows.length) return rows;
   const article = db.prepare('SELECT content FROM articles WHERE id = ?').get(articleId);
   return article ? [{ type: 'text', content: article.content, sort_order: 0 }] : [];
@@ -120,20 +130,59 @@ function getArticlePreview(content) {
   return paragraphs.find((paragraph) => paragraph.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').trim())?.trim() || '';
 }
 
-function removeArticleImageIfUnused(imagePath, excludedArticleId) {
+const ARTICLE_MEDIA_URL = /^\/api\/media\/(users|guest)\/(\d+)\/articles\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+(?:_thumb)?\.webp)$/;
+
+// sharp/libvips can hold an image handle briefly after toFile() resolves,
+// especially on Windows. Retry only lock-related errors; surface real errors.
+async function removeFileWithRetry(action, target) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      action();
+      return true;
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTEMPTY') return false;
+      if (error.code !== 'EBUSY' && error.code !== 'EPERM') {
+        console.warn(`Unable to remove ${target}:`, error.message);
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30 * (attempt + 1)));
+    }
+  }
+  console.warn(`Unable to remove locked file: ${target}`);
+  return false;
+}
+
+function collectArticleImageUrls(articleId) {
+  const rows = db.prepare("SELECT content, thumbnail FROM article_blocks WHERE article_id = ? AND type = 'image'").all(articleId);
+  const urls = new Set();
+  for (const row of rows) {
+    if (typeof row.content === 'string' && row.content) urls.add(row.content);
+    if (typeof row.thumbnail === 'string' && row.thumbnail) urls.add(row.thumbnail);
+  }
+  return [...urls];
+}
+
+// `excludedArticleId` is the article whose blocks have already been deleted.
+// References from that article must never block cleanup; other articles still
+// referencing the same URL keep the file.
+async function removeArticleImageIfUnused(imagePath, excludedArticleId) {
   const normalizedPath = String(imagePath || '');
-  const match = normalizedPath.match(/^\/api\/media\/(users|guest)\/(\d+)\/articles\/([A-Za-z0-9_-]+)\/([A-Za-z0-9._-]+)$/);
+  const match = normalizedPath.match(ARTICLE_MEDIA_URL);
   if (!match) return false;
   const [, namespace, userId, articleId, fileName] = match;
   if (articleId !== excludedArticleId) return false;
 
   const referencedElsewhere = namespace === 'guest'
     ? db.prepare(`SELECT 1 FROM article_blocks
-        WHERE type = 'image' AND (content = ? OR thumbnail = ?) LIMIT 1`).get(normalizedPath, normalizedPath)
+        WHERE type = 'image' AND article_id <> ?
+          AND (content = ? OR thumbnail = ?) LIMIT 1`)
+        .get(excludedArticleId, normalizedPath, normalizedPath)
     : db.prepare(`SELECT 1 FROM article_blocks
         JOIN articles ON articles.id = article_blocks.article_id
-        WHERE article_blocks.type = 'image' AND (article_blocks.content = ? OR article_blocks.thumbnail = ?)
-          AND articles.user_id = ? LIMIT 1`).get(normalizedPath, normalizedPath, Number(userId));
+        WHERE article_blocks.type = 'image' AND article_blocks.article_id <> ?
+          AND (article_blocks.content = ? OR article_blocks.thumbnail = ?)
+          AND articles.user_id = ? LIMIT 1`)
+        .get(excludedArticleId, normalizedPath, normalizedPath, Number(userId));
   if (referencedElsewhere) return false;
 
   try {
@@ -141,25 +190,52 @@ function removeArticleImageIfUnused(imagePath, excludedArticleId) {
       role: namespace === 'guest' ? 'guest' : 'user',
       userId: Number(userId),
     }), 'articles', articleId);
-    fs.unlinkSync(path.join(articleDirectory, fileName));
-    const thumbPath = path.join(articleDirectory, fileName.replace('.webp', '_thumb.webp'));
-    try { fs.unlinkSync(thumbPath); } catch {}
-    return true;
+    const removed = await removeFileWithRetry(
+      () => fs.unlinkSync(path.join(articleDirectory, fileName)),
+      path.join(articleDirectory, fileName),
+    );
+    if (!fileName.endsWith('_thumb.webp')) {
+      const thumbPath = path.join(articleDirectory, fileName.replace(/\.webp$/, '_thumb.webp'));
+      await removeFileWithRetry(() => fs.unlinkSync(thumbPath), thumbPath);
+    }
+    return removed;
   } catch (error) {
-    if (error.code !== 'ENOENT') console.warn('Unable to remove article image:', error.message);
+    console.warn('Unable to remove article image:', error.message);
     return false;
   }
 }
 
-function removeArticleImages(articleId) {
-  const rows = db.prepare("SELECT content FROM article_blocks WHERE article_id = ? AND type = 'image'").all(articleId);
-  for (const row of rows) removeArticleImageIfUnused(row.content, articleId);
+async function removeArticleImages(articleId, imageUrls) {
+  const urls = Array.isArray(imageUrls) ? imageUrls : collectArticleImageUrls(articleId);
+  let articleDirectory = null;
+  for (const url of urls) {
+    const match = String(url || '').match(ARTICLE_MEDIA_URL);
+    if (match && match[3] === articleId) {
+      articleDirectory = path.join(accountMediaRoot({
+        role: match[1] === 'guest' ? 'guest' : 'user',
+        userId: Number(match[2]),
+      }), 'articles', articleId);
+    }
+    await removeArticleImageIfUnused(url, articleId);
+  }
+  if (articleDirectory) {
+    try {
+      if (fs.readdirSync(articleDirectory).length === 0) {
+        await removeFileWithRetry(() => fs.rmdirSync(articleDirectory), articleDirectory);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        console.warn('Unable to remove empty article image directory:', error.message);
+      }
+    }
+  }
 }
 
 dotenv.config({ path: path.resolve(__dirname, "..", ".env") });
 dotenv.config({ path: path.resolve(__dirname, ".env") });
-const { db, adminDb, guestDb, runWithDatabase, serializeArticle, serializeVocabulary } = require("./db");
+const { db, adminDb, guestDb, runWithDatabase, serializeArticle, serializeVocabulary, closeDatabases } = require("./db");
 const { hashPassword, verifyPassword } = require("./password");
+const { getClientIp } = require("./client-ip");
 const { assertAdminDatabaseReady } = require("./database-readiness");
 const { getAdministratorOverview } = require("./admin-overview");
 const {
@@ -320,7 +396,7 @@ if (!startupReadinessError) {
 }
 
 app.post('/api/auth/login', (req, res) => {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const ip = getClientIp(req);
   if (loginRateLimited(ip)) return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
@@ -1381,26 +1457,24 @@ Every hardSentences item MUST include:
 sentence: the exact complete source sentence;
 difficulty: a concise level;
 reason: why this sentence is difficult;
-sentenceStructure: an exact word-order map of THIS sentence as pipe-separated "source words (grammatical function)" segments, keeping every word in source order. Function labels: Subject, Predicate, Object, Indirect Object, Complement, Adverbial, Attributive, Conjunction. Example shape: "As I prepared to reminisce (Adverbial) | I wondered (Subject + Predicate) | Has time been as cruel to them? (Predicate + Subject + Complement)". Never output bare clause names such as "Subordinate Clause | Main Clause";
-sentenceStructureGroups: an array of 1-4 syntax groups covering the sentence in source order. Each group has label (use Main Clause, Coordinate Clause, Subordinate Clause, Relative Clause, Absolute Construction, Participial Phrase, Infinitive Phrase, Prepositional Phrase only when genuinely supported) and tokens (array of {text, type}) whose text is an exact contiguous span from the sentence. Each token type MUST name that span's grammatical function using ONLY: Subject, Predicate, Object, Indirect Object, Complement, Adverbial, Attributive, Conjunction. NEVER set a token type to the group label or to a bare clause name such as "Main Clause" or "Subordinate Clause": a token says what the words DO, not which clause they sit in. Preserve source order. Do not invent clause relationships. Put simple modifiers inline with their owning group when possible;
-grammarExplanation: name the SPECIFIC grammatical constructions actually present in THIS sentence (e.g. "as" temporal adverbial clause, present perfect interrogative, as...as comparative, rhetorical question, reduced relative clause, inversion, emphatic do) and quote the exact words that realize each one. For each named point, explain concretely how it shapes the meaning and what a learner must notice when using it. NEVER write generic filler such as "a common structure", "helps convey complex thoughts", "introduces context for the main clause", or "may contain complex structure". If the sentence truly has no notable grammar, say so plainly and point to its plain word order;
-literaryAnalysis: ground the comment in specific diction, imagery, or rhetoric quoted from THIS sentence (a metaphor, personification, contrast, irony, parallelism, tone) and state its effect in this particular text. If literary value is limited, say "literary value is limited" and give the concrete reason. Do not use generic praise such as "adds depth" or "captures the author's thoughts";
+sentenceStructure: a clear pipe-separated text (grammar type) fallback map of THIS sentence, including word order;
+sentenceStructureGroups: an array of 1-4 reliable syntax groups. Each group has label (use Main Clause, Coordinate Clause, Subordinate Clause, Relative Clause, Absolute Construction, Participial Phrase, Infinitive Phrase, Prepositional Phrase only when genuinely supported) and tokens (array of {text, type}). Preserve source order. Do not invent clause relationships. Put simple modifiers inline with their owning group when possible;
+grammarExplanation: a concrete, sentence-specific explanation of the grammar and why it matters for a learner. Do not use placeholders such as "may contain complex structure";
+literaryAnalysis: evidence-based comment, or say that literary value is limited;
 chineseUnderstanding: natural Chinese meaning.
 The fields sentenceStructure, sentenceStructureGroups, grammarExplanation, and literaryAnalysis are mandatory for every selected sentence. Do not return a separate structure field.
-Quality rule for grammarExplanation and literaryAnalysis: before returning, verify each one quotes at least one exact word or phrase from the source sentence and names at least one concrete grammatical or rhetorical feature. If a field only offers generic comments, revise it until it cites specifics. Generic filler is strictly forbidden.
-Quality rule for structure fields: before returning, verify that every token type is a grammatical function from the allowed list and that no token type merely repeats its group label or names a clause. If a token type is a bare clause name, revise it.
 vocabularyAnalysis: extract 3-8 useful words from the entire current page, each with word, partOfSpeech, level, meaning, usage. meaning MUST be written in English only.
 Do not provide Chinese translations or bilingual explanations in vocabularyAnalysis.
 The meaning should be a concise English dictionary-style definition suitable for English learners.
 usage should be an English explanation of how the word is used in this context. Prefer C1/C2, literary, classical, formal, uncommon, potentially misleading, or contextually special words. Never include basic words such as the, room, night, and, or was. Use Formal, Literary, Archaic, or Advanced when an exact CEFR level is uncertain.
 phraseCollocations:
-Extract only genuinely useful fixed expressions from the current page: idioms, phrasal verbs, or established lexical collocations whose meaning or typical usage is not simply the sum of their words.
+Extract only genuine fixed expressions, idioms, phrasal verbs, lexical collocations, or commonly paired expressions from the current page.
 Rules:
-- Include a phrase only if ALL three tests pass: (1) it appears verbatim as a contiguous span in the page text, (2) it has a conventionalized meaning or fixed usage pattern a learner could not reliably infer word by word, and (3) it is worth actively learning. Exclude it if any test fails.
-- Exclude ordinary adjective+noun or verb+object combinations, free word combinations, topic labels, and descriptive noun phrases whose meaning is fully compositional (for example "social comparison" or "self-defeating thoughts"). Do not pad the list with such items.
-- When a conventionalized expression sits inside a longer descriptive span, extract only its smallest conventionalized core, which must still appear verbatim in the page text: from "harsh reality check" extract "reality check", not the whole span; drop optional modifiers, subjects, and tense-marked personal forms.
-- Prefer zero to three high-confidence items. Never force a minimum count, and do not repeat a phrase already listed in vocabularyAnalysis.
-- If the page contains no expression that passes all three tests, return an empty array [] - an empty array is the correct answer, not a failure.
+- Do NOT include ordinary word combinations or random phrases.
+- A phrase must have a recognized usage pattern beyond its literal meaning.
+- Include phrases only when they are useful for English learners.
+- If the page contains no meaningful collocations, return an empty array [].
+- Do not force the number of items.
 - Do not invent phrases that are not present in the source text.
 Each item must include:
 phrase: the exact phrase from the source text;
@@ -1408,7 +1482,6 @@ meaning: an English-only explanation of the phrase;
 context: explain the meaning of this phrase in the specific sentence from the article;
 usage: typical usage notes, including literary/formal nuance when relevant.
 Preserve the exact source phrase and do not invent facts.
-Quality rule for phraseCollocations: before returning, verify every phrase is an exact span of the source page and passes all three tests above; delete any item that fails rather than keeping it to fill the list.
 
 CURRENT PAGE TEXT:
 ${text}`;
@@ -2201,11 +2274,10 @@ app.post('/api/articles/images', requireNonAdministrator, async (req, res) => {
 });
 
 /**
- * /**
  * POST /api/articles/images/from-url
- * Download remote image, process it, and save to temp uploads
- * Security: validates protocol, limits size, validates content-type
- * Proxy: configurable via IMAGE_DOWNLOAD_PROXY env var (e.g., http://127.0.0.1:7890)
+ * Download a remote image through SSRF-hardened URL validation, DNS checks,
+ * connection-IP binding and manual redirect validation.
+ * See backend/remote-image-guard.js for the security mechanism.
  */
 app.post('/api/articles/images/from-url', requireNonAdministrator, async (req, res) => {
   const { url } = req.body || {};
@@ -2213,106 +2285,50 @@ app.post('/api/articles/images/from-url', requireNonAdministrator, async (req, r
     return res.status(400).json({ error: 'URL is required.' });
   }
 
-  // Basic SSRF protection: only allow http/https
-  let parsedUrl;
   try {
-    parsedUrl = new URL(url);
-  } catch {
-    return res.status(400).json({ error: 'Invalid URL.' });
-  }
-  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-    return res.status(400).json({ error: 'Only HTTP/HTTPS URLs are allowed.' });
-  }
-  // Block private IP ranges (basic SSRF mitigation)
-  const hostname = parsedUrl.hostname;
-  const isPrivateIp = /^(10.|192.168.|172.(1[6-9]|2[0-9]|3[0-1]).|127.|169.254.|::1$|fe80::)/i.test(hostname);
-  if (isPrivateIp) {
-    return res.status(400).json({ error: 'Access to private IP addresses is not allowed.' });
-  }
+    const { buffer, contentType, finalUrl } = await downloadRemoteImage(url, {
+      allowedMimeTypes: ALLOWED_MIME_TYPES,
+      maxDownloadSize: MAX_DOWNLOAD_SIZE,
+      timeoutMs: 15000,
+    });
+    console.log('[ImageDownload] Downloaded', { url, contentType, size: buffer.length, finalUrl });
 
-  // Build fetch options with optional proxy and proper headers
-  const fetchOptions = {
-    signal: AbortSignal.timeout(15000), // 15 second timeout (modern fetch)
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; DeepRead/1.0)',
-      'Accept': 'image/webp,image/apng,image/*,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7',
-      'Referer': parsedUrl.origin, // Helps with hotlink protection
-    },
-  };
-
-  // Optional proxy via environment variable
-  const proxyUrl = process.env.IMAGE_DOWNLOAD_PROXY;
-  if (proxyUrl) {
-    try {
-      fetchOptions.dispatcher = new ProxyAgent(proxyUrl);
-    } catch (e) {
-      console.warn('[ImageDownload] Invalid proxy URL, ignoring:', proxyUrl);
-    }
-  }
-
-  try {
-    const response = await fetch(url, fetchOptions);
-
-    if (!response.ok) {
-      const errMsg = `Failed to download image: HTTP ${response.status} ${response.statusText}`;
-      console.error('[ImageDownload] HTTP error', { url, status: response.status, statusText: response.statusText });
-      return res.status(400).json({ error: errMsg });
-    }
-
-    const contentType = response.headers.get('content-type') || '';
-    if (!contentType.startsWith('image/')) {
-      console.error('[ImageDownload] Invalid content-type', { url, contentType });
-      return res.status(400).json({ error: 'URL does not point to an image.' });
-    }
-    // Strict MIME type validation against allowed types
-    if (!ALLOWED_MIME_TYPES.has(contentType)) {
-      console.error('[ImageDownload] Disallowed MIME type', { url, contentType, allowed: [...ALLOWED_MIME_TYPES] });
-      return res.status(400).json({ error: `Unsupported image format: ${contentType}. Only JPEG, PNG, GIF, WebP are allowed.` });
-    }
-
-    // Check content-length if available
-    const contentLength = response.headers.get('content-length');
-    if (contentLength && parseInt(contentLength, 10) > MAX_DOWNLOAD_SIZE) {
-      return res.status(413).json({ error: 'Image exceeds maximum download size (10 MB).' });
-    }
-
-    // Stream download with size limit enforcement
-    const chunks = [];
-    let totalSize = 0;
-    const reader = response.body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      totalSize += value.length;
-      if (totalSize > MAX_DOWNLOAD_SIZE) {
-        return res.status(413).json({ error: 'Image exceeds maximum download size (10 MB).' });
-      }
-    }
-    const buffer = Buffer.concat(chunks);
-    if (!buffer.length) {
-      console.error('[ImageDownload] Empty image data', { url });
-      return res.status(400).json({ error: 'Downloaded image is empty.' });
-    }
-    console.log('[ImageDownload] Downloaded', { url, contentType, size: buffer.length, finalUrl: response.url });
-
-    // Process using common function
     const { buffer: processedBuffer, fileName } = await processImageBuffer(buffer, contentType);
-    
-    // Save to temp
     const tempUrl = saveImageToTemp(processedBuffer, fileName, req.auth);
-    
     return res.status(201).json({ path: tempUrl, url: tempUrl });
   } catch (error) {
+    if (error instanceof RemoteImageError) {
+      const statusByCode = {
+        INVALID_URL: 400,
+        UNSUPPORTED_PROTOCOL: 400,
+        CREDENTIALS_IN_URL: 400,
+        INVALID_PORT: 400,
+        INVALID_HOST: 400,
+        BLOCKED_HOST: 400,
+        BLOCKED_IP: 400,
+        DNS_FAILURE: 400,
+        PROXY_NOT_SUPPORTED: 403,
+        TOO_MANY_REDIRECTS: 400,
+        REDIRECT_LOOP: 400,
+        MISSING_LOCATION: 400,
+        UPSTREAM_HTTP: 400,
+        BAD_CONTENT_TYPE: 400,
+        TOO_LARGE: 413,
+        EMPTY_BODY: 400,
+        TIMEOUT: 408,
+        NETWORK: 502,
+      };
+      console.warn('[ImageDownload] Rejected', { url, code: error.code });
+      return res.status(statusByCode[error.code] || 400).json({ error: error.message });
+    }
+
     if (error.name === 'AbortError' || error.name === 'TimeoutError' || error.code === 'ETIMEDOUT') {
-      console.error('[ImageDownload] Timeout', { url, error: error.message });
+      console.error('[ImageDownload] Timeout', { url });
       return res.status(408).json({ error: 'Image download timed out.' });
     }
     if (error.message?.includes('Invalid image data') || error.message?.includes('exceeds') || error.message?.includes('allowed')) {
       return res.status(400).json({ error: error.message });
     }
-    // Detailed error logging for debugging
     console.error('[ImageDownload] Failed', {
       url,
       message: error.message,
@@ -2351,6 +2367,25 @@ function getOwnedTemporaryImagePath(req, imageUrl) {
     : null;
 }
 
+// Serializes article saves for the same (database, user, articleId) triple.
+// Entries are removed in `finally`, so neither the map nor the waiters can
+// accumulate after a request completes or throws.
+const articleSaveLocks = new Map();
+
+async function withArticleSaveLock(key, callback) {
+  const previous = articleSaveLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => { release = resolve; });
+  articleSaveLocks.set(key, current);
+  try {
+    await previous;
+    return await callback();
+  } finally {
+    if (articleSaveLocks.get(key) === current) articleSaveLocks.delete(key);
+    release();
+  }
+}
+
 app.post('/api/articles', requireNonAdministrator, async (req, res) => {
   const { id, title, content, highlights = [], blocks } = req.body || {};
   const rawSourceMetadata = req.body?.sourceMetadata;
@@ -2375,177 +2410,232 @@ app.post('/api/articles', requireNonAdministrator, async (req, res) => {
     return res.status(400).json({ error: 'Article title and content are required.' });
   }
 
-  // Track processed images for potential rollback (must be outside try for catch access)
-  let processedImages = [];
+  const articleId = id || generateId('article');
+  const lockKey = `${req.auth.database === guestDb ? 'guest' : 'admin'}:${req.auth.userId}:${articleId}`;
 
-  try {
-    const now = new Date().toISOString();
-    const articleId = id || generateId('article');
-    const existing = db.prepare(`SELECT id${isOwnedAccountRequest(req) ? ', user_id' : ''}
-      FROM articles WHERE id = ?`).get(articleId);
-    if (existing && isOwnedAccountRequest(req) && existing.user_id !== req.auth.userId) {
-      return res.status(404).json({ error: 'Article not found.' });
-    }
-    if (Array.isArray(blocks) && !/^[A-Za-z0-9_-]{1,160}$/.test(articleId)) {
-      return res.status(400).json({ error: 'Article id is invalid for image storage.' });
-    }
-    const normalizedBlocks = normalizeArticleBlocks(articleId, blocks);
-    for (const block of normalizedBlocks) {
-      if (!/^[A-Za-z0-9_-]{1,160}$/.test(block.id)) {
-        return res.status(400).json({ error: 'Article block id is invalid.' });
-      }
-      const existingBlock = db.prepare(`SELECT article_id${isOwnedAccountRequest(req) ? ', (SELECT user_id FROM articles WHERE id = article_id) AS user_id' : ''}
-        FROM article_blocks WHERE id = ?`).get(block.id);
-      if (existingBlock && (existingBlock.article_id !== articleId
-        || (isOwnedAccountRequest(req) && existingBlock.user_id !== req.auth.userId))) {
-        return res.status(404).json({ error: 'Article block not found.' });
-      }
-      if (block.type !== 'image') continue;
-      if (block.content.startsWith('/api/media/')) {
-        const tempImage = getOwnedTemporaryImagePath(req, block.content);
-        const articleImagePattern = new RegExp(
-          `^/api/media/${mediaNamespace(req)}/${req.auth.userId}/articles/${articleId}/[A-Za-z0-9_-]+(?:_thumb)?\\.webp$`,
-        );
-        if (!tempImage && (!articleImagePattern.test(block.content) || !fs.existsSync(path.resolve(
-          accountMediaRoot(req.auth), 'articles', articleId, path.basename(block.content),
-        )))) {
-          return res.status(400).json({ error: 'Image is not owned by this account or article.' });
-        }
-      } else {
-        const legacyNestedImagePattern = new RegExp(
-          `^/uploads/articles/${articleId}/[A-Za-z0-9_-]+(?:_thumb)?\\.webp$`,
-        );
-        const legacyFlatImagePattern = /^\/uploads\/articles\/[A-Za-z0-9_-]+\.(?:png|jpe?g|gif|webp)$/i;
-        const isNestedLegacyImage = legacyNestedImagePattern.test(block.content);
-        const isFlatLegacyImage = legacyFlatImagePattern.test(block.content);
-        const isExistingFlatReference = isFlatLegacyImage && db.prepare(`SELECT 1 FROM article_blocks
-          WHERE article_id = ? AND type = 'image' AND (content = ? OR thumbnail = ?) LIMIT 1`)
-          .get(articleId, block.content, block.content);
-        const filePath = isNestedLegacyImage
-          ? path.resolve(legacyUploadsRoot, articleId, path.basename(block.content))
-          : path.resolve(legacyUploadsRoot, path.basename(block.content));
-        if ((!isNestedLegacyImage && !isExistingFlatReference)
-          || !fs.existsSync(filePath)) {
-          return res.status(400).json({ error: 'Image is not owned by this article.' });
-        }
-      }
-    }
-    const article = {
-      id: articleId,
-      user_id: req.auth.userId,
-      title: title.trim(),
-      content,
-      highlights: JSON.stringify(highlights),
-      created_at: now,
-      updated_at: now,
-      ...Object.fromEntries(sourceFields.map(([key, column]) => [
-        column,
-        Object.prototype.hasOwnProperty.call(sourceMetadata, key) ? sourceMetadata[key] : '',
-      ])),
-      ...Object.fromEntries(sourceFields.map(([key, column]) => [
-        `${column}_provided`,
-        Object.prototype.hasOwnProperty.call(sourceMetadata, key) ? 1 : 0,
-      ])),
-    };
+  await withArticleSaveLock(lockKey, async () => {
+    const stagedFiles = [];
+    const tempSources = [];
+    let committed = false;
 
-    // UPSERT article (create or update) to satisfy FK constraint
-    const ownerColumns = isOwnedAccountRequest(req) ? ', user_id' : '';
-    const ownerValues = isOwnedAccountRequest(req) ? ', @user_id' : '';
-    const ownerUpdateGuard = isOwnedAccountRequest(req) ? 'WHERE articles.user_id = excluded.user_id' : '';
-    db.prepare(`INSERT INTO articles (
-      id, title, content, highlights, source_name, source_url, source_author,
-      source_published_at, created_at, updated_at${ownerColumns}
-    ) VALUES (
-      @id, @title, @content, @highlights, @source_name, @source_url, @source_author,
-      @source_published_at, @created_at, @updated_at${ownerValues}
-    )
-      ON CONFLICT(id) DO UPDATE SET
-        title = excluded.title,
-        content = excluded.content,
-        highlights = excluded.highlights,
-        source_name = CASE WHEN @source_name_provided THEN excluded.source_name ELSE articles.source_name END,
-        source_url = CASE WHEN @source_url_provided THEN excluded.source_url ELSE articles.source_url END,
-        source_author = CASE WHEN @source_author_provided THEN excluded.source_author ELSE articles.source_author END,
-        source_published_at = CASE WHEN @source_published_at_provided THEN excluded.source_published_at ELSE articles.source_published_at END,
-        updated_at = excluded.updated_at ${ownerUpdateGuard}`).run(article);
-    // Process temp images BEFORE transaction (move + generate thumbnails)
-    if (Array.isArray(blocks)) {
-      const articleUploadsDir = path.join(accountMediaRoot(req.auth), 'articles', article.id);
-      fs.mkdirSync(articleUploadsDir, { recursive: true });
+    try {
+      const now = new Date().toISOString();
+      const existing = db.prepare(`SELECT id${isOwnedAccountRequest(req) ? ', user_id' : ''}
+        FROM articles WHERE id = ?`).get(articleId);
+      if (existing && isOwnedAccountRequest(req) && existing.user_id !== req.auth.userId) {
+        return res.status(404).json({ error: 'Article not found.' });
+      }
+      if (Array.isArray(blocks) && !/^[A-Za-z0-9_-]{1,160}$/.test(articleId)) {
+        return res.status(400).json({ error: 'Article id is invalid for image storage.' });
+      }
+      const normalizedBlocks = normalizeArticleBlocks(articleId, blocks);
       for (const block of normalizedBlocks) {
-        const tempImage = block.type === 'image' ? getOwnedTemporaryImagePath(req, block.content) : null;
-        if (tempImage) {
-          const fileName = tempImage.fileName;
-          const srcPath = tempImage.filePath;
-          const destPath = path.join(articleUploadsDir, fileName);
-          const thumbFileName = fileName.replace('.webp', '_thumb.webp');
-          const thumbPath = path.join(articleUploadsDir, thumbFileName);
-          try {
-            // Move original image
-            fs.renameSync(srcPath, destPath);
-            processedImages.push(destPath);
-            
-            // Generate thumbnail (400px max width, quality 70)
-            await sharp(destPath)
-              .rotate()
-              .resize({ width: 400, withoutEnlargement: true })
-              .webp({ quality: 70 })
-              .toFile(thumbPath);
-            processedImages.push(thumbPath);
-            
-            const namespace = mediaNamespace(req);
-            block.content = `/api/media/${namespace}/${req.auth.userId}/articles/${article.id}/${fileName}`;
-            block.thumbnail = `/api/media/${namespace}/${req.auth.userId}/articles/${article.id}/${thumbFileName}`;
-          } catch (err) {
-            console.error('Failed to process image, aborting save:', err.message);
-            // Cleanup on error
-            for (const imgPath of processedImages) {
-              try { fs.unlinkSync(imgPath); } catch {}
-            }
-            throw new Error(`Failed to process image ${fileName}: ${err.message}`);
+        if (!/^[A-Za-z0-9_-]{1,160}$/.test(block.id)) {
+          return res.status(400).json({ error: 'Article block id is invalid.' });
+        }
+        const existingBlock = db.prepare(`SELECT article_id${isOwnedAccountRequest(req) ? ', (SELECT user_id FROM articles WHERE id = article_id) AS user_id' : ''}
+          FROM article_blocks WHERE id = ?`).get(block.id);
+        if (existingBlock && (existingBlock.article_id !== articleId
+          || (isOwnedAccountRequest(req) && existingBlock.user_id !== req.auth.userId))) {
+          return res.status(404).json({ error: 'Article block not found.' });
+        }
+        if (block.type !== 'image') continue;
+        if (block.content.startsWith('/api/media/')) {
+          const tempImage = getOwnedTemporaryImagePath(req, block.content);
+          const articleImagePattern = new RegExp(
+            `^/api/media/${mediaNamespace(req)}/${req.auth.userId}/articles/${articleId}/[A-Za-z0-9_-]+(?:_thumb)?\\.webp$`,
+          );
+          if (!tempImage && (!articleImagePattern.test(block.content) || !fs.existsSync(path.resolve(
+            accountMediaRoot(req.auth), 'articles', articleId, path.basename(block.content),
+          )))) {
+            return res.status(400).json({ error: 'Image is not owned by this account or article.' });
+          }
+        } else {
+          const legacyNestedImagePattern = new RegExp(
+            `^/uploads/articles/${articleId}/[A-Za-z0-9_-]+(?:_thumb)?\\.webp$`,
+          );
+          const legacyFlatImagePattern = /^\/uploads\/articles\/[A-Za-z0-9_-]+\.(?:png|jpe?g|gif|webp)$/i;
+          const isNestedLegacyImage = legacyNestedImagePattern.test(block.content);
+          const isFlatLegacyImage = legacyFlatImagePattern.test(block.content);
+          const isExistingFlatReference = isFlatLegacyImage && db.prepare(`SELECT 1 FROM article_blocks
+            WHERE article_id = ? AND type = 'image' AND (content = ? OR thumbnail = ?) LIMIT 1`)
+            .get(articleId, block.content, block.content);
+          const filePath = isNestedLegacyImage
+            ? path.resolve(legacyUploadsRoot, articleId, path.basename(block.content))
+            : path.resolve(legacyUploadsRoot, path.basename(block.content));
+          if ((!isNestedLegacyImage && !isExistingFlatReference)
+            || !fs.existsSync(filePath)) {
+            return res.status(400).json({ error: 'Image is not owned by this article.' });
+          }
+        }
+        if (typeof block.thumbnail === 'string' && block.thumbnail) {
+          const articleThumbPattern = new RegExp(
+            `^/api/media/${mediaNamespace(req)}/${req.auth.userId}/articles/${articleId}/[A-Za-z0-9_-]+_thumb\\.webp$`,
+          );
+          const isArticleThumb = articleThumbPattern.test(block.thumbnail)
+            && fs.existsSync(path.resolve(accountMediaRoot(req.auth), 'articles', articleId, path.basename(block.thumbnail)));
+          const legacyThumbPattern = new RegExp(`^/uploads/articles/${articleId}/[A-Za-z0-9_-]+_thumb\\.webp$`);
+          const isLegacyThumb = legacyThumbPattern.test(block.thumbnail)
+            && fs.existsSync(path.resolve(legacyUploadsRoot, articleId, path.basename(block.thumbnail)));
+          const isExistingFlatThumb = /^\/uploads\/articles\/[A-Za-z0-9_-]+_thumb\.webp$/i.test(block.thumbnail)
+            && db.prepare(`SELECT 1 FROM article_blocks
+              WHERE article_id = ? AND type = 'image' AND (content = ? OR thumbnail = ?) LIMIT 1`)
+              .get(articleId, block.thumbnail, block.thumbnail);
+          if (!isArticleThumb && !isLegacyThumb && !isExistingFlatThumb) {
+            return res.status(400).json({ error: 'Thumbnail is not owned by this account or article.' });
           }
         }
       }
-    }
+      const article = {
+        id: articleId,
+        user_id: req.auth.userId,
+        title: title.trim(),
+        content,
+        highlights: JSON.stringify(highlights),
+        created_at: now,
+        updated_at: now,
+        ...Object.fromEntries(sourceFields.map(([key, column]) => [
+          column,
+          Object.prototype.hasOwnProperty.call(sourceMetadata, key) ? sourceMetadata[key] : '',
+        ])),
+        ...Object.fromEntries(sourceFields.map(([key, column]) => [
+          `${column}_provided`,
+          Object.prototype.hasOwnProperty.call(sourceMetadata, key) ? 1 : 0,
+        ])),
+      };
 
+      // Phase A: stage image files. Copy (never move) so temp sources remain
+      // intact; a failed transaction only needs to delete these new copies.
       if (Array.isArray(blocks)) {
-        // 2. Replace blocks atomically
-        const previousImages = db.prepare("SELECT content FROM article_blocks WHERE article_id = ? AND type = 'image'").all(article.id);
-        db.prepare('DELETE FROM article_blocks WHERE article_id = ?').run(article.id);
-        const insertBlock = db.prepare('INSERT INTO article_blocks (id, article_id, type, content, thumbnail, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
-        normalizedBlocks.forEach((block, index) => insertBlock.run(block.id, article.id, block.type, block.content, block.thumbnail || null, index, now));
-        const nextImages = new Set(normalizedBlocks.filter((block) => block.type === 'image').map((block) => block.content));
-        for (const row of previousImages) {
-          if (!nextImages.has(row.content)) removeArticleImageIfUnused(row.content, article.id);
+        const articleUploadsDir = path.join(accountMediaRoot(req.auth), 'articles', articleId);
+        const stagedByFileName = new Map();
+        for (const block of normalizedBlocks) {
+          if (block.type !== 'image') continue;
+          const tempImage = getOwnedTemporaryImagePath(req, block.content);
+          if (!tempImage) continue;
+          let staged = stagedByFileName.get(tempImage.fileName);
+          if (!staged) {
+            fs.mkdirSync(articleUploadsDir, { recursive: true });
+            const fileName = tempImage.fileName;
+            const thumbFileName = fileName.replace(/\.webp$/, '_thumb.webp');
+            const destPath = path.join(articleUploadsDir, fileName);
+            const thumbPath = path.join(articleUploadsDir, thumbFileName);
+            fs.copyFileSync(tempImage.filePath, destPath, fs.constants.COPYFILE_EXCL);
+            stagedFiles.push(destPath);
+            stagedFiles.push(thumbPath);
+            // Read through Node fs instead of letting libvips keep a handle on
+            // the source file; that handle would block later cleanup on Windows.
+            const thumbBuffer = await sharp(fs.readFileSync(destPath))
+              .rotate()
+              .resize({ width: 400, withoutEnlargement: true })
+              .webp({ quality: 70 })
+              .toBuffer();
+            fs.writeFileSync(thumbPath, thumbBuffer);
+            tempSources.push(tempImage.filePath);
+            staged = { fileName, thumbFileName };
+            stagedByFileName.set(fileName, staged);
+          }
+          const namespace = mediaNamespace(req);
+          block.content = `/api/media/${namespace}/${req.auth.userId}/articles/${articleId}/${staged.fileName}`;
+          block.thumbnail = `/api/media/${namespace}/${req.auth.userId}/articles/${articleId}/${staged.thumbFileName}`;
+        }
+      }
+      // Log staged paths so an abnormal exit between staging and commit can be
+      // diagnosed; SQLite guarantees the DB is still in its pre-save state.
+      if (stagedFiles.length) {
+        console.info(`[ArticleSave] staged files for ${articleId}: ${stagedFiles.join(', ')}`);
+      }
+
+      // Phase B: single immediate transaction for article and all blocks.
+      const ownerColumns = isOwnedAccountRequest(req) ? ', user_id' : '';
+      const ownerValues = isOwnedAccountRequest(req) ? ', @user_id' : '';
+      const ownerUpdateGuard = isOwnedAccountRequest(req) ? 'WHERE articles.user_id = excluded.user_id' : '';
+      let previousImageUrls = [];
+      const saveArticle = db.transaction(() => {
+        if (isOwnedAccountRequest(req)) {
+          const current = db.prepare('SELECT user_id FROM articles WHERE id = ?').get(articleId);
+          if (current && current.user_id !== req.auth.userId) {
+            throw new Error('Article ownership changed during save.');
+          }
+        }
+        if (Array.isArray(blocks)) previousImageUrls = collectArticleImageUrls(articleId);
+        db.prepare(`INSERT INTO articles (
+          id, title, content, highlights, source_name, source_url, source_author,
+          source_published_at, created_at, updated_at${ownerColumns}
+        ) VALUES (
+          @id, @title, @content, @highlights, @source_name, @source_url, @source_author,
+          @source_published_at, @created_at, @updated_at${ownerValues}
+        )
+          ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            content = excluded.content,
+            highlights = excluded.highlights,
+            source_name = CASE WHEN @source_name_provided THEN excluded.source_name ELSE articles.source_name END,
+            source_url = CASE WHEN @source_url_provided THEN excluded.source_url ELSE articles.source_url END,
+            source_author = CASE WHEN @source_author_provided THEN excluded.source_author ELSE articles.source_author END,
+            source_published_at = CASE WHEN @source_published_at_provided THEN excluded.source_published_at ELSE articles.source_published_at END,
+            updated_at = excluded.updated_at ${ownerUpdateGuard}`).run(article);
+        if (Array.isArray(blocks)) {
+          db.prepare('DELETE FROM article_blocks WHERE article_id = ?').run(articleId);
+          const insertBlock = db.prepare('INSERT INTO article_blocks (id, article_id, type, content, thumbnail, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+          normalizedBlocks.forEach((block, index) => insertBlock.run(
+            block.id, articleId, block.type, block.content, block.thumbnail || null, index, now,
+          ));
+        }
+      });
+      saveArticle.immediate();
+      committed = true;
+      if (stagedFiles.length) console.info(`[ArticleSave] committed ${articleId}`);
+
+      // Phase C: old files and temp sources are removed only after commit.
+      if (Array.isArray(blocks)) {
+        const nextUrls = new Set();
+        for (const block of normalizedBlocks) {
+          if (block.type !== 'image') continue;
+          if (block.content) nextUrls.add(block.content);
+          if (block.thumbnail) nextUrls.add(block.thumbnail);
+        }
+        for (const url of previousImageUrls) {
+          if (nextUrls.has(url)) continue;
+          try { await removeArticleImageIfUnused(url, articleId); }
+          catch (error) { console.warn('Unable to clean old article image:', error.message); }
+        }
+        for (const src of tempSources) {
+          await removeFileWithRetry(() => fs.unlinkSync(src), src);
         }
       }
 
-    const savedArticle = db.prepare(`SELECT source_name, source_url, source_author, source_published_at, created_at, updated_at
-      FROM articles WHERE id = ?${isOwnedAccountRequest(req) ? ' AND user_id = ?' : ''}`)
-      .get(articleId, ...ownerParameters(req));
-    return res.json({
-      id: articleId,
-      title: title.trim(),
-      content,
-      highlights,
-      sourceMetadata: {
-        sourceName: savedArticle.source_name,
-        sourceUrl: savedArticle.source_url,
-        sourceAuthor: savedArticle.source_author,
-        sourcePublishedAt: savedArticle.source_published_at,
-      },
-      blocks: normalizedBlocks,
-      created_at: savedArticle.created_at,
-      updated_at: savedArticle.updated_at,
-    });
-  } catch (error) {
-    console.error('POST /api/articles error:', error);
-    // Cleanup processed images on error
-    for (const imgPath of processedImages) {
-      try { fs.unlinkSync(imgPath); } catch {}
+      const savedArticle = db.prepare(`SELECT source_name, source_url, source_author, source_published_at, created_at, updated_at
+        FROM articles WHERE id = ?${isOwnedAccountRequest(req) ? ' AND user_id = ?' : ''}`)
+        .get(articleId, ...ownerParameters(req));
+      return res.json({
+        id: articleId,
+        title: title.trim(),
+        content,
+        highlights,
+        sourceMetadata: {
+          sourceName: savedArticle.source_name,
+          sourceUrl: savedArticle.source_url,
+          sourceAuthor: savedArticle.source_author,
+          sourcePublishedAt: savedArticle.source_published_at,
+        },
+        blocks: normalizedBlocks,
+        created_at: savedArticle.created_at,
+        updated_at: savedArticle.updated_at,
+      });
+    } catch (error) {
+      console.error('POST /api/articles error:', error);
+      if (!committed) {
+        for (const imgPath of stagedFiles) {
+          await removeFileWithRetry(() => fs.unlinkSync(imgPath), imgPath);
+        }
+        if (stagedFiles.length) {
+          console.warn(`[ArticleSave] discarded staged files for ${articleId}; temp sources preserved`);
+        }
+      }
+      return res.status(500).json({ error: 'Failed to save article.' });
     }
-    return res.status(500).json({ error: 'Failed to save article.' });
-  }
+  });
 });
 
 app.delete('/api/articles/:id', requireNonAdministrator, async (req, res) => {
@@ -2555,12 +2645,29 @@ app.delete('/api/articles/:id', requireNonAdministrator, async (req, res) => {
   }
 
   try {
-    if (!findOwnedArticle(req, id)) return res.status(404).json({ error: 'Article not found.' });
-    removeArticleImages(id);
-    db.prepare(`DELETE FROM articles WHERE id = ? ${isOwnedAccountRequest(req) ? 'AND user_id = ?' : ''}`)
-      .run(id, ...ownerParameters(req));
+    // Collect URLs and delete the row inside one immediate transaction. Files
+    // are untouched until the DB delete is committed, so a failed delete can
+    // never leave references pointing at removed files.
+    const deleteArticle = db.transaction(() => {
+      if (!findOwnedArticle(req, id)) return null;
+      const imageUrls = collectArticleImageUrls(id);
+      const result = db.prepare(`DELETE FROM articles WHERE id = ? ${isOwnedAccountRequest(req) ? 'AND user_id = ?' : ''}`)
+        .run(id, ...ownerParameters(req));
+      if (result.changes !== 1) throw new Error('Article could not be deleted.');
+      return imageUrls;
+    });
+    const imageUrls = deleteArticle.immediate();
+    if (!imageUrls) return res.status(404).json({ error: 'Article not found.' });
+
+    try {
+      await removeArticleImages(id, imageUrls);
+    } catch (error) {
+      // The DB delete is final; report the orphaned paths for manual cleanup.
+      console.warn(`Unable to clean files for deleted article ${id}: ${error.message}`);
+    }
     return res.status(204).end();
   } catch (error) {
+    console.error('DELETE /api/articles error:', error);
     return res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2803,6 +2910,13 @@ app.delete('/api/vocabulary/:word', requireNonAdministrator, async (req, res) =>
   }
 });
 
+class SyncValidationError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
 app.post('/api/sync', requireNonAdministrator, async (req, res) => {
   const { articles = [], vocabulary = [] } = req.body || {};
   if (!Array.isArray(articles) || !Array.isArray(vocabulary)) {
@@ -2810,39 +2924,41 @@ app.post('/api/sync', requireNonAdministrator, async (req, res) => {
   }
 
   try {
-    const articleIds = new Set(articles.map((article) => article?.id).filter(Boolean));
-    for (const article of articles) {
-      if (!article || typeof article !== 'object' || Array.isArray(article)) {
-        return res.status(400).json({ error: 'Each article must be an object.' });
-      }
-      if (article.id) {
-        const existing = db.prepare(`SELECT id${isOwnedAccountRequest(req) ? ', user_id' : ''}
-          FROM articles WHERE id = ?`).get(article.id);
-        if (existing && isOwnedAccountRequest(req) && existing.user_id !== req.auth.userId) {
-          return res.status(409).json({ error: 'An article id belongs to another account.' });
-        }
-      }
-    }
-    for (const entry of vocabulary) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        return res.status(400).json({ error: 'Each vocabulary entry must be an object.' });
-      }
-      if (entry.id) {
-        const existing = db.prepare(`SELECT id${isOwnedAccountRequest(req) ? ', user_id' : ''}
-          FROM vocabulary WHERE id = ?`).get(entry.id);
-        if (existing && isOwnedAccountRequest(req) && existing.user_id !== req.auth.userId) {
-          return res.status(409).json({ error: 'A vocabulary id belongs to another account.' });
-        }
-      }
-      if (entry.articleId && !articleIds.has(entry.articleId) && !findOwnedArticle(req, entry.articleId)) {
-        return res.status(409).json({ error: 'A vocabulary entry references an unavailable article.' });
-      }
-    }
-
     let articlesSaved = 0;
     let vocabularySaved = 0;
 
+    // Validation and writes share one IMMEDIATE write transaction. Throwing
+    // rolls everything back; responses are mapped from the typed error below.
     const saveAll = db.transaction(() => {
+      const articleIds = new Set(articles.map((article) => article?.id).filter(Boolean));
+      for (const article of articles) {
+        if (!article || typeof article !== 'object' || Array.isArray(article)) {
+          throw new SyncValidationError(400, 'Each article must be an object.');
+        }
+        if (article.id) {
+          const existing = db.prepare(`SELECT id${isOwnedAccountRequest(req) ? ', user_id' : ''}
+            FROM articles WHERE id = ?`).get(article.id);
+          if (existing && isOwnedAccountRequest(req) && existing.user_id !== req.auth.userId) {
+            throw new SyncValidationError(409, 'An article id belongs to another account.');
+          }
+        }
+      }
+      for (const entry of vocabulary) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          throw new SyncValidationError(400, 'Each vocabulary entry must be an object.');
+        }
+        if (entry.id) {
+          const existing = db.prepare(`SELECT id${isOwnedAccountRequest(req) ? ', user_id' : ''}
+            FROM vocabulary WHERE id = ?`).get(entry.id);
+          if (existing && isOwnedAccountRequest(req) && existing.user_id !== req.auth.userId) {
+            throw new SyncValidationError(409, 'A vocabulary id belongs to another account.');
+          }
+        }
+        if (entry.articleId && !articleIds.has(entry.articleId) && !findOwnedArticle(req, entry.articleId)) {
+          throw new SyncValidationError(409, 'A vocabulary entry references an unavailable article.');
+        }
+      }
+
       for (const a of articles) {
         const sourceMetadata = a.sourceMetadata && typeof a.sourceMetadata === 'object'
           ? a.sourceMetadata
@@ -2918,10 +3034,13 @@ app.post('/api/sync', requireNonAdministrator, async (req, res) => {
         vocabularySaved += 1;
       }
     });
-    saveAll();
+    saveAll.immediate();
 
     return res.json({ ok: true, articlesSaved, vocabularySaved });
   } catch (error) {
+    if (error instanceof SyncValidationError) {
+      return res.status(error.status).json({ error: error.message });
+    }
     return res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -3056,7 +3175,7 @@ app.post('/api/analyze', requireNonAdministrator, async (req, res) => {
       typeof analysis.summary === 'string' && analysis.summary.trim().length > 0 &&
       Array.isArray(analysis.hardSentences) && analysis.hardSentences.length > 0 &&
       Array.isArray(analysis.vocabularyAnalysis) && analysis.vocabularyAnalysis.length > 0 &&
-      Array.isArray(analysis.phraseCollocations);
+      Array.isArray(analysis.phraseCollocations) && analysis.phraseCollocations.length > 0;
 
     if (cacheArticle && analysis?.source !== 'fallback' && hasMeaningfulContent && (analysisGenerations.get(cacheKey) || 0) === cacheGeneration && !cancelledAnalysisRequests.has(requestKey)) {
       try {
@@ -3079,9 +3198,9 @@ app.post('/api/analyze', requireNonAdministrator, async (req, res) => {
         'vocabularyAnalysis.length:': analysis?.vocabularyAnalysis?.length,
         'phraseCollocations.length:': analysis?.phraseCollocations?.length
       });
-    }
 
-    return res.json(analysis);
+      return res.json(analysis);
+    }
   } catch (error) {
     const message = String(error?.message || error || '');
     const isNetworkError = /(?:ETIMEDOUT|ECONNABORTED|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|Network Error|timeout of \d+ms exceeded)/i.test(message);
@@ -3114,15 +3233,95 @@ const distPath = path.resolve(__dirname, '..', 'dist');
 app.use(express.static(distPath));
 app.get(/^(?!\/api\/).*/, (req, res) => res.sendFile(path.join(distPath, 'index.html')));
 
+// Sanitize malformed JSON parse errors. body-parser sets
+// `type: 'entity.parse.failed'` and a SyntaxError with status 400. Without this
+// handler Express emits its default HTML error page, leaking a full stack trace
+// and absolute server paths. All other errors are passed through untouched so
+// normal business error handling is unaffected.
+app.use((error, req, res, next) => {
+  if (error && error.type === 'entity.parse.failed' && error instanceof SyntaxError) {
+    return res.status(400).json({ error: 'Invalid JSON body.' });
+  }
+  return next(error);
+});
+
+/**
+ * Graceful shutdown for the real `node backend/server.js` process.
+ *
+ * - Stops accepting new connections immediately (server.close).
+ * - Lets in-flight requests finish until the timeout, then force-closes them.
+ * - Closes both database connections exactly once via the idempotent helper.
+ * - Repeated signals force an exit instead of starting a second close sequence.
+ *
+ * Tests intentionally create their own listener, so handlers are only installed
+ * by the main-module branch below. Tests may call this function with
+ * `{ noExit: true }` to exercise the same code path in-process.
+ */
+function installGracefulShutdown(httpServer, options = {}) {
+  const timeoutMs = Number(options.timeoutMs || process.env.SHUTDOWN_TIMEOUT_MS || 4000);
+  const logger = options.logger || console;
+  let shuttingDown = false;
+  let closed = false;
+  const handlers = {};
+
+  const finish = (code) => {
+    if (!closed) {
+      closed = true;
+      const closedDatabases = closeDatabases();
+      logger.log(`[shutdown] databases closed: ${closedDatabases.join(', ') || 'none'}`);
+    }
+    if (!options.noExit) process.exit(code);
+  };
+
+  const shutdown = (signal) => {
+    if (shuttingDown) {
+      logger.warn(`[shutdown] repeated ${signal} signal; forcing exit`);
+      if (typeof httpServer.closeAllConnections === 'function') httpServer.closeAllConnections();
+      finish(1);
+      return;
+    }
+    shuttingDown = true;
+    logger.log(`[shutdown] ${signal} received; stopping new requests`);
+
+    const timer = setTimeout(() => {
+      logger.warn(`[shutdown] timed out after ${timeoutMs}ms; forcing exit`);
+      if (typeof httpServer.closeAllConnections === 'function') httpServer.closeAllConnections();
+      finish(1);
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    httpServer.close(() => {
+      clearTimeout(timer);
+      finish(0);
+    });
+    // Do not wait on idle keep-alive sockets; they are not in-flight work.
+    if (typeof httpServer.closeIdleConnections === 'function') httpServer.closeIdleConnections();
+  };
+
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    handlers[signal] = () => shutdown(signal);
+    process.on(signal, handlers[signal]);
+  }
+
+  return {
+    shutdown,
+    isShuttingDown: () => shuttingDown,
+    dispose: () => {
+      for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
+    },
+  };
+}
+
 if (require.main === module) {
   try {
     if (startupReadinessError) {
       process.exitCode = 1;
     } else {
       assertAdminDatabaseReady(adminDb);
-      app.listen(PORT, HOST, () => {
+      const server = app.listen(PORT, HOST, () => {
         console.log(`Server listening on ${HOST}:${PORT}`);
       });
+      installGracefulShutdown(server);
     }
   } catch (error) {
     console.error(`[startup] ${error.message}`);
@@ -3130,4 +3329,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { app, splitTranslationChunks, splitAtBoundaries };
+module.exports = { app, splitTranslationChunks, splitAtBoundaries, installGracefulShutdown };

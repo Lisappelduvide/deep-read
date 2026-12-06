@@ -234,6 +234,12 @@
   color: #047857;
 }
 
+.save-error {
+  margin: 12px 0 0;
+  color: #b91c1c;
+  font-size: 13px;
+}
+
 .article-summary-info .save-message {
   margin: 5px 0 0;
   font-size: 12px;

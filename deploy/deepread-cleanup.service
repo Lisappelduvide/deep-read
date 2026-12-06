@@ -1,0 +1,30 @@
+[Unit]
+Description=DeepRead temporary upload cleanup
+Documentation=file:///opt/deepread/app/DEPLOYMENT.md
+After=network.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/deepread/app
+
+# Same paths as the application and the backup timer.
+Environment=DEEPREAD_APP_DIR=/opt/deepread/app
+Environment=DATABASE_PATH=/data/deepread/app.db
+Environment=GUEST_DATABASE_PATH=/data/deepread/guest.db
+Environment=UPLOADS_PATH=/data/deepread/uploads
+Environment=UPLOAD_TEMP_TTL_HOURS=24
+
+# Cleanup logs must not create group/world readable files.
+UMask=0077
+TimeoutStartSec=15min
+
+# Housekeeping must not compete with request handling.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+ExecStart=/usr/bin/node /opt/deepread/app/backend/cleanupUploads.js
+
+# Enabling is handled by deepread-cleanup.timer, not by this unit.

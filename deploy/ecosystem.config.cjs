@@ -19,6 +19,9 @@ module.exports = {
         PORT: 3000,
         DATABASE_PATH: '/data/deepread/app.db',
         GUEST_DATABASE_PATH: '/data/deepread/guest.db',
+        UPLOADS_PATH: '/data/deepread/uploads',
+        // Application drains requests first; PM2 must allow a longer grace period.
+        SHUTDOWN_TIMEOUT_MS: 4000,
         // Proxy configuration for outbound requests (e.g., downloading remote images)
         // Uppercase (standard for Node.js fetch, axios, etc.)
         HTTP_PROXY: 'http://127.0.0.1:7890',
@@ -44,7 +47,7 @@ module.exports = {
       // Wait for app to be ready
       wait_ready: false,
       listen_timeout: 5000,
-      kill_timeout: 5000,
+      kill_timeout: 6000, // > SHUTDOWN_TIMEOUT_MS (4000) so graceful exit wins
     },
   ],
 };

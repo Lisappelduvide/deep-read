@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { uploadArticleImage, uploadArticleImageFromUrl } from "../../api/articles";
 import { normalizeSourceMetadata } from "../../api/normalize";
 import { initialEditorBlocks, editorSourceSignature } from "./article-editor-draft";
-import useDraft from "../../hooks/useDraft";
+import useDraft, { clearLegacyDrafts, isDraftStale } from "../../hooks/useDraft";
 import "./article-editor.css";
 import { useLocation } from "react-router-dom";
 import { accountStorageKey, safeGetItem, safeSetItem } from "../../utils/storage";
@@ -27,6 +27,7 @@ export default function ArticleInput({
   onSourceMetadataChange,
   articleId,
   articleLoading = false,
+  articleUpdatedAt = "",
   blocks: propsBlocks,
   onTitleChange,
   onArticleChange,
@@ -56,6 +57,7 @@ export default function ArticleInput({
 
 
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   const editorRef = useRef(null);
   const inputTimer = useRef(null);
@@ -65,6 +67,12 @@ export default function ArticleInput({
   const isReplacingRef = useRef(false);
   const checkedIdsRef = useRef(new Set());
   const lastRenderedArticleIdRef = useRef(null);
+  // Content signature the editor was opened with. Used to tell "the user has
+  // unsaved changes" apart from "the article was just loaded".
+  const initialSignatureRef = useRef("");
+  // Set as soon as the user touches the editor, so a restore prompt never
+  // replaces input that is already on screen.
+  const userEditedRef = useRef(false);
 
   const location = useLocation();
 
@@ -465,10 +473,18 @@ async function insertBlocksAtCursor(blocksToInsert) {
   const { readDraft, saveDraft, clearDraft } = useDraft(articleId);
 
   const [showRestorePrompt, setShowRestorePrompt] = useState(false);
+  const [draftSavedAt, setDraftSavedAt] = useState(null);
+
+  // Drafts written by the previous random-key implementation are unreachable;
+  // drop them once so they stop accumulating in localStorage.
+  useEffect(() => {
+    clearLegacyDrafts();
+  }, []);
 
   function handleRestoreDraft() {
     const draft = readDraft();
     if (!draft?.blocks?.length) return;
+    userEditedRef.current = true;
     setBlocks(draft.blocks);
     renderBlocksToDOM(draft.blocks);
     if (draft.title && onTitleChange) onTitleChange(draft.title);
@@ -476,11 +492,14 @@ async function insertBlocksAtCursor(blocksToInsert) {
     if (onBlocksChange) onBlocksChange(draft.blocks);
     if (onArticleChange) onArticleChange(blocksToText(draft.blocks));
     setShowRestorePrompt(false);
+    setDraftSavedAt(null);
   }
 
   function handleIgnoreDraft() {
     setShowRestorePrompt(false);
-    // Draft intentionally preserved in localStorage
+    setDraftSavedAt(null);
+    // Discarding is final: the draft must not come back on the next visit.
+    clearDraft();
   }
 
   /* ---------- lifecycle ---------- */
@@ -493,10 +512,23 @@ async function insertBlocksAtCursor(blocksToInsert) {
       renderBlocksToDOM(initBlocks);
       initializedRef.current = true;
       lastRenderedArticleIdRef.current = articleId ?? "__new__";
+      initialSignatureRef.current = editorSourceSignature(null, initBlocks);
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // After first mount: check if a newer draft exists for this article
+  // The content the editor was opened with is the baseline for "unsaved
+  // change" detection. It moves when the article finishes loading, so a freshly
+  // loaded article is never mistaken for an edit and turned into a draft.
+  useEffect(() => {
+    if (articleLoading) return;
+    initialSignatureRef.current = editorSourceSignature(
+      null,
+      initialEditorBlocks(article, propsBlocks)
+    );
+  }, [articleId, articleLoading]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // After first mount: offer a draft that genuinely differs from what is on
+  // screen. Never replace input the user has already produced in this session.
   useEffect(() => {
     if (!initializedRef.current) return;
     if (articleLoading) return;
@@ -507,19 +539,46 @@ async function insertBlocksAtCursor(blocksToInsert) {
     const draft = readDraft();
     if (!draft?.blocks?.length) return;
 
+    // The server copy moved on after this draft was written: restoring it would
+    // put older text back over newer data.
+    if (isDraftStale(draft, articleUpdatedAt)) {
+      clearDraft();
+      return;
+    }
+
+    // The user is already typing here; their input wins.
+    if (userEditedRef.current) return;
+
     const current = initialEditorBlocks(article, propsBlocks);
-    const hasBlockChanges =
-      editorSourceSignature(null, draft.blocks) !==
+    const sameBlocks =
+      editorSourceSignature(null, draft.blocks) ===
       editorSourceSignature(null, current);
     const draftSourceMetadata = normalizeSourceMetadata(draft.sourceMetadata);
     const currentSourceMetadata = normalizeSourceMetadata(sourceMetadata);
-    const hasSourceMetadataChanges = Object.keys(draftSourceMetadata).some(
-      (key) => draftSourceMetadata[key] !== currentSourceMetadata[key]
+    const sameSourceMetadata = Object.keys(draftSourceMetadata).every(
+      (key) => draftSourceMetadata[key] === currentSourceMetadata[key]
     );
-    if (hasBlockChanges || hasSourceMetadataChanges) {
-      setShowRestorePrompt(true);
+    const sameTitle = String(draft.title || "") === String(title || "");
+
+    if (sameBlocks && sameSourceMetadata && sameTitle) {
+      // Nothing to recover: the draft is a copy of what is already on screen.
+      clearDraft();
+      return;
     }
-  }, [articleId, articleLoading, readDraft, article, propsBlocks, sourceMetadata]);
+
+    setDraftSavedAt(draft.savedAt || null);
+    setShowRestorePrompt(true);
+  }, [
+    articleId,
+    articleLoading,
+    readDraft,
+    article,
+    propsBlocks,
+    sourceMetadata,
+    title,
+    articleUpdatedAt,
+    clearDraft,
+  ]);
 
   // When article identity changes (new article opened), re-initialise DOM.
   // Uses articleId (identity) not article (content) so typing never triggers this.
@@ -567,11 +626,31 @@ async function insertBlocksAtCursor(blocksToInsert) {
 
   // Auto-save blocks, title, and source metadata to localStorage on every change
   useEffect(() => {
-    if (blocks.some((b) => b.content?.trim())) {
-      saveDraft(blocks, title, normalizeSourceMetadata(sourceMetadata));
+    if (articleLoading) return;
+
+    const hasBody = blocks.some((block) => String(block?.content ?? "").trim());
+
+    if (!hasBody) {
+      // The editor was deliberately emptied. Keeping the draft would restore
+      // the text the user just deleted, so drop it instead of writing a blank
+      // draft forever.
+      if (userEditedRef.current) clearDraft();
+      return;
     }
+
+    // Nothing has been edited away from what the article already contains.
+    if (editorSourceSignature(null, blocks) === initialSignatureRef.current) {
+      return;
+    }
+
+    saveDraft(
+      blocks,
+      title,
+      normalizeSourceMetadata(sourceMetadata),
+      articleUpdatedAt
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blocks, title, sourceMetadata]);
+  }, [blocks, title, sourceMetadata, articleLoading]);
 
   /* ---------- DOM events ---------- */
 
@@ -580,6 +659,7 @@ async function insertBlocksAtCursor(blocksToInsert) {
    *  typing debounce. */
   function syncNow() {
     clearTimeout(inputTimer.current);
+    userEditedRef.current = true;
     const newBlocks = serializeDOMToBlocks();
     setBlocks(newBlocks);
     if (onBlocksChange) {
@@ -592,6 +672,7 @@ async function insertBlocksAtCursor(blocksToInsert) {
 
   function handleInput() {
     if (isComposing.current) return;
+    userEditedRef.current = true;
     clearTimeout(inputTimer.current);
     inputTimer.current = setTimeout(() => {
       const newBlocks = serializeDOMToBlocks();
@@ -928,7 +1009,11 @@ async function insertBlocksAtCursor(blocksToInsert) {
   /* ---------- save ---------- */
 
   async function handleSave() {
+    if (isSaving) return;
+
     setIsSaving(true);
+    setSaveError("");
+
     const currentBlocks = serializeDOMToBlocks();
     setBlocks(currentBlocks);
 
@@ -937,12 +1022,22 @@ async function insertBlocksAtCursor(blocksToInsert) {
         content: blocksToText(currentBlocks),
         blocks: currentBlocks,
       });
-      clearDraft();
-      setShowRestorePrompt(false);
-      setIsCollapsed(true);
+    } catch (error) {
+      // Nothing was persisted: keep the draft, keep the editor open and show
+      // the reason next to the save controls instead of pretending success.
+      setSaveError(
+        typeof error?.message === "string" && error.message
+          ? error.message
+          : "Unable to save article."
+      );
+      return;
     } finally {
       setIsSaving(false);
     }
+
+    clearDraft();
+    setShowRestorePrompt(false);
+    setIsCollapsed(true);
   }
 
   /* ---------- TXT upload ---------- */
@@ -1141,7 +1236,10 @@ const startNewArticle = () => {
       {showRestorePrompt && (
         <div className="draft-restore-banner">
           <span className="draft-restore-message">
-            ⚠️ Unsaved draft found for this article.
+            ⚠️ Unsaved draft found{articleId ? " for this article" : ""}.
+            {draftSavedAt
+              ? ` Saved ${new Date(draftSavedAt).toLocaleString()}.`
+              : ""}
           </span>
           <div className="draft-restore-actions">
             <button
@@ -1211,6 +1309,12 @@ const startNewArticle = () => {
           <Save size={16} /> {isSaving ? "Saving..." : "Save "}
         </button>
       </div>
+
+      {saveError && (
+        <p className="save-error" role="alert">
+          {saveError}
+        </p>
+      )}
 
       <label className="input-label" htmlFor="article-title">
         Article title

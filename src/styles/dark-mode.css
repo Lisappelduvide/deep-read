@@ -279,6 +279,10 @@
   color: var(--text-success);
 }
 
+[data-theme="dark"] .save-error {
+  color: var(--text-danger);
+}
+
 [data-theme="dark"] .article-summary-icon {
   background: #0f172a;
 }

@@ -9,7 +9,8 @@
     "db:migrate": "node scripts/migrate.js",
     "db:bootstrap-administrator": "node scripts/bootstrap-administrator.js",
     "db:backup": "node scripts/backup.js",
-    "db:restore": "node scripts/restore.js"
+    "db:restore": "node scripts/restore.js",
+    "test": "node --test test/*.test.js"
   },
   "keywords": [],
   "author": "",

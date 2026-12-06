@@ -50,12 +50,8 @@ cookies.txt
 uploads/
 login_payload.json
 
-# Test files
-backend/test/
-*.test.js
-*.test.cjs
-*.spec.js
-*.spec.cjs
+# Test files are version-controlled (see stage 01 test infrastructure).
+# Data/uploads/build artifacts below remain ignored so test runs cannot commit artifacts.
 
 # Local tool state
 .easyclaw/

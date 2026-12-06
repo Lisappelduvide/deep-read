@@ -1,0 +1,30 @@
+[Unit]
+Description=DeepRead database backup (admin + guest)
+Documentation=file:///opt/deepread/app/DEPLOYMENT.md
+After=network.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/deepread/app
+
+# Paths are resolved by deploy/backup-db.sh from these variables.
+Environment=DEEPREAD_APP_DIR=/opt/deepread/app
+Environment=DEEPREAD_DATA_DIR=/data/deepread
+Environment=BACKUP_RETENTION=30
+
+# Backups contain full user data: no group/world readable files.
+UMask=0077
+
+# Fail loudly instead of silently timing out on a stuck backup.
+TimeoutStartSec=30min
+
+# Keep the backup from competing with request handling.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+ExecStart=/opt/deepread/app/deploy/backup-db.sh
+
+# Enabling is handled by deepread-backup.timer, not by this unit.
