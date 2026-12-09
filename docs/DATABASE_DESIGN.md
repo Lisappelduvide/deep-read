@@ -2,7 +2,7 @@
 
 > 本文以当前代码与实际数据库结构为准。**Admin 库（`app.db`）与 Guest 库（`guest.db`）是结构不同的两个 SQLite 文件**，不可混为一谈。
 > 表结构证据：`backend/db.js:13–64`、`deploy/migrations/001-account-ownership.sql`、`deploy/migrations/002-strict-ownership-and-account-status.sql`，以及对本地 `data/app.db`、`data/guest.db` 的只读查询（2026-12-06）。
-> 部署/备份见 [DEPLOYMENT.md](../DEPLOYMENT.md)，恢复见 [DISASTER_RECOVERY.md](./DISASTER_RECOVERY.md)。
+> 部署与备份/恢复见 [DEPLOYMENT.md](../DEPLOYMENT.md) §7。
 
 ## 1. 双库总览
 
@@ -78,7 +78,7 @@ Guest 库保留**旧版无归属结构**，共 8 张表：`auth_users`、`articl
 
 Guest 库索引（6 个）：`articles_updated_at_idx`、`article_blocks_article_order_idx`、`article_tags_tag_idx`、`vocabulary_saved_at_idx`、`article_analyses_lookup_idx`、`article_analyses_page_lookup_idx`。**无触发器**。
 
-> Guest 开关在 Admin 库、Guest 业务数据在 Guest 库，这是有意设计。单库恢复不会联动另一库，需人工复核一致性，详见 [DISASTER_RECOVERY.md](./DISASTER_RECOVERY.md) §7。
+> Guest 开关在 Admin 库、Guest 业务数据在 Guest 库，这是有意设计。单库恢复不会联动另一库，需人工复核一致性。
 
 ## 4. 启动迁移与就绪检查
 

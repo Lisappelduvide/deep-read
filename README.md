@@ -1,12 +1,19 @@
 # DeepRead
 
-DeepRead is a self-hosted, account-scoped workspace for reading English articles. It combines a block-based article editor, a paginated reader with highlights and word lookup, a vocabulary notebook, and optional AI-assisted translation and analysis. Content is stored locally in SQLite; accounts are created by an administrator, with an optional shared guest account.
+English | [简体中文](./README.zh-CN.md) | [Documentation](https://lisappelduvide.github.io/deep-read/)
 
-The application is a React single-page frontend served by an Express API. 
+DeepRead is a self-hosted platform for reading English articles with multi-account support and data isolation. It brings together article management, immersive reading, and English learning in one experience.
 
-> This document describes behavior verified against the current source code. For the full production runbook, see [DEPLOYMENT.md](./DEPLOYMENT.md).
+## Highlights
 
-English | [简体中文](./README.zh-CN.md)
+- Article management: a block-based editor for creating and editing articles.
+- Online reading: a paginated reader with text highlighting and word lookup.
+- Vocabulary notebook: a central place to collect words encountered while reading for later review.
+- AI-assisted learning: AI translation and article analysis to help understand article content.
+- Multi-account isolation: separate accounts with isolated articles, reading progress, and learning data.
+- Self-hosted deployment: deploy and manage the app yourself, keeping control of the application and your reading data.
+
+For the full production runbook, see [DEPLOYMENT.md](./DEPLOYMENT.md).
 
 ## Contents
 
@@ -20,18 +27,19 @@ English | [简体中文](./README.zh-CN.md)
 - [Configuration](#configuration)
 - [User Roles and Permissions](#user-roles-and-permissions)
 - [Data Storage](#data-storage)
-- [FAQ and Known Limitations](#faq-and-known-limitations)
+- [FAQ](#faq)
+- [Known Limitations](#known-limitations)
+- [Verification](#verification)
 
 ## Features
 
-| Area | What the code implements |
+| Area | Implementation |
 |---|---|
-| Article library | Create and edit articles in a block editor (`text` / `image` blocks). Paste HTML, drag or paste images, import `.txt` files, and record source URL/author metadata. Browse, search by title or tag, sort, and tag articles (10 per page). |
-| Reader | Paginates text at 1,800 characters per page, preserves image blocks, restores the last page per article, adjusts font size (12–32 px), and switches between light and dark themes. |
-| Annotations | Click a word to look it up; select text to save highlights/underlines with notes; automatically emphasize words already in the vocabulary notebook. Highlights are aggregated in global and per-article views. |
-| Vocabulary | Save words with definition, phonetic, part of speech, example, article context, and spaced-repetition scheduling fields. Search, sort, and group by article. Administrator-only Eudic sync endpoint is available. |
-| Translation and analysis | Per-page translation through Baidu AI Text Translation and sentence-level analysis through OpenAI, Gemini, or a local fallback. Results are cached in SQLite and can be cleared per article. External API credentials are required. |
-| Media | Uploads are converted to WebP with generated thumbnails, stored under per-account directories, and served only through ownership-checked routes. Remote image URLs are validated (http/https only, private addresses blocked, 10 MB limit). |
+| Article library | Create and edit articles in a block-based editor. Paste text and images, import `.txt` files, record source URL and author metadata, and browse, search, sort, and tag articles — all in one place. |
+| Reader | Paginates text at 1,800 characters per page, remembers the last reading position, adjusts font size, and switches between light and dark themes. |
+| Annotations | Click a word to look it up; select text to add underlines and notes; automatically emphasize words already in the vocabulary notebook. |
+| Vocabulary | Save words with definition, phonetic, part of speech, example, and article context. Search, sort, and group by article. Eudic sync is disabled for all roles (the API returns 403). |
+| Translation and analysis | Per-page translation through Baidu AI, with paragraph- and sentence-level analysis through OpenAI, Gemini, or a local fallback. External API credentials are required. |
 | Administration | Overview statistics, create/enable/disable/delete accounts, reset passwords, export account data, and toggle guest access. |
 | Portability | Users can export their own data as JSON. Database backup, restore, import, and migration scripts are provided. |
 
@@ -79,7 +87,7 @@ deep-read/
 - **Node.js 22 or newer.** `deploy/install.sh` rejects older versions, and Vite 8 requires Node 22.13+ or 24+.
 - **npm**, **Git**, and the SQLite CLI (`sqlite3`) for the deployment and migration scripts.
 - For production: an Ubuntu host with `sudo`, PM2, Nginx, and systemd. `deploy/install.sh` installs the system packages and PM2 itself and expects a non-root `ubuntu` user.
-- Optional external accounts for translation, AI analysis, dictionary lookups, and Eudic sync. These features are unavailable without their respective credentials.
+- External accounts are needed for translation, AI analysis, and dictionary lookups; the corresponding features are unavailable without the required credentials.
 
 ## Installation
 
@@ -102,7 +110,9 @@ npm --prefix backend run db:migrate
 npm --prefix backend run db:bootstrap-administrator
 ```
 
-`db:migrate` applies the account-ownership migrations to the configured Admin database. `db:bootstrap-administrator` is interactive and asks for a username and password; it refuses to run if an administrator already exists. The `AUTH_USERNAME` / `AUTH_PASSWORD` pair in `.env` creates a **regular** account on startup, not an administrator.
+`db:migrate` applies the account-ownership migrations to the configured Admin database. `db:bootstrap-administrator` is interactive and asks for a username and password; it refuses to run if an administrator already exists.
+
+The `AUTH_USERNAME` / `AUTH_PASSWORD` pair in `.env` creates a **regular** account on startup, not an administrator.
 
 ## Local Development
 
@@ -155,7 +165,7 @@ npm run db:restore -- /path/to/backup.db
 
 `update.sh` verifies the environment, requires a clean working tree, pulls with `git pull --ff-only`, reinstalls dependencies, backs up the database, runs migrations, rebuilds the frontend, restarts PM2 with the updated environment, and checks health endpoints. There is no automatic rollback: restore a database backup manually if an update fails after migration.
 
-A `deepread-deploy.timer` unit may be installed to check GitHub every five minutes and invoke `update.sh main`. Check `systemctl status deepread-deploy.timer` on the host; if it is disabled or stopped, run `update.sh` manually.
+A `deepread-deploy.timer` unit is installed to check GitHub every five minutes and invoke `update.sh main`. Check `systemctl status deepread-deploy.timer` on the host; if it is disabled or stopped, run `update.sh` manually.
 
 | Runtime path | Purpose |
 |---|---|
@@ -170,7 +180,7 @@ Nginx listens on port 80 and proxies `/api/`, `/uploads/`, and all SPA routes to
 
 ## Configuration
 
-No secret values are included here. Copy a template and fill in your own values.
+No secret values are included here. Copy a template and fill in your own configuration.
 
 | Variable | Purpose | Required / default |
 |---|---|---|
@@ -188,11 +198,14 @@ No secret values are included here. Copy a template and fill in your own values.
 | `OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_API_MODE`, `OPENAI_MODEL` | OpenAI-compatible analysis | Optional if another provider is configured |
 | `GOOGLE_GEMINI_API_KEY`, `GOOGLE_GEMINI_MODEL` | Gemini analysis | Optional if another provider is configured |
 | `MERRIAM_WEBSTER_LEARNERS_KEY` | Dictionary lookups | Optional |
-| `EUDIC_TOKEN` | Eudic vocabulary sync | Optional |
-| `IMAGE_DOWNLOAD_PROXY` | Proxy for downloading remote images | Optional |
+| `EUDIC_TOKEN` | Read by a legacy Eudic helper, but the sync API is disabled for all roles | Not effective |
+| `IMAGE_DOWNLOAD_PROXY` | When set, remote image downloads are disabled (`PROXY_NOT_SUPPORTED`) | Leave unset to use remote image import |
 | `LEGACY_OWNER` | Legacy account used as owner by the ownership migration script | Defaults to `carolc` in `deploy/migrate.sh` |
+| `BACKUP_DIR`, `BACKUP_RETENTION` | Backup output directory and number of backups kept per database (`0` disables pruning) | Default `<db-dir>/backups`, `30` |
+| `UPLOAD_TEMP_TTL_HOURS` | Age after which unreferenced temporary uploads are cleaned | `24` hours |
+| `SHUTDOWN_TIMEOUT_MS` | Graceful-shutdown timeout for in-flight requests | `4000` ms |
 
-Template entries `ADMIN_KEY`, `TRANSLATE_PROVIDER`, and `TRANSLATE_API_KEY` are **not read** by the current server. The translation route always uses Baidu; Tencent configuration is present in the code but is not selected by that route.
+Template entries `ADMIN_KEY`, `TRANSLATE_PROVIDER`, and `TRANSLATE_API_KEY` are **not read** by the current server. The translation route always uses Baidu; Tencent configuration is present in the code but is not selected by that route. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for the complete variable list.
 
 Sessions are stored in process memory in a signed, `HttpOnly`, `SameSite=Lax` cookie (`deepread_session`) with a 14-day lifetime. They do not survive an API restart and are not shared between processes. Login attempts are rate limited to 10 per 15 minutes per IP.
 
@@ -200,11 +213,11 @@ Sessions are stored in process memory in a signed, `HttpOnly`, `SameSite=Lax` co
 
 | Role | How it is created | Capabilities |
 |---|---|---|
-| Administrator | Interactive `db:bootstrap-administrator` CLI | Admin overview, create/enable/disable/reset/delete/export accounts, toggle guest access, Eudic sync, plus normal reading features. The UI restricts admins to Home and User Management. |
-| User | Created by an administrator through `/api/admin/users` | Own articles, tags, vocabulary, highlights, theme/font settings, self-service password change, and JSON export. |
-| Guest | Optional shared login from the separate Guest database when guest access is enabled | Access to the shared guest data space; no self-service password change. Disabling guest access invalidates all guest sessions. |
+| Administrator | Interactive `db:bootstrap-administrator` CLI | Manage users: create, enable, disable, reset, delete, and export accounts. |
+| User | Created by an administrator through `/api/admin/users` | Manage their own articles, tags, and vocabulary; change their own password; and export JSON reading data. |
+| Guest | Optional shared login from the separate Guest database when guest access is enabled | Same features as a User, but guest data is shared. |
 
-Ownership filtering is enforced in the backend: regular and administrator requests are scoped by their account ID and database, while guest sessions use the Guest database. Frontend role checks only control navigation; the `/api/admin/*` endpoints enforce administrator access independently. Passwords are stored as salted `scrypt` hashes. Self-service password changes require at least 8 characters; administrator-created or reset passwords require at least 12.
+Self-service password changes require at least 8 characters; administrator-created or reset passwords require at least 12.
 
 ## Data Storage
 
@@ -214,7 +227,7 @@ Ownership filtering is enforced in the backend: regular and administrator reques
 - **Browser state:** theme and reader font size are stored in `localStorage`; drafts and per-article reading state are namespaced by database and account ID.
 - **Backups:** `deploy/backup-db.sh` takes a WAL-safe snapshot with an integrity check and keeps the latest 30 files. `deploy/restore-db.sh` stops PM2, creates a pre-restore backup, replaces the database, clears WAL/SHM files, and reruns health checks.
 
-## FAQ and Known Limitations
+## FAQ
 
 **Startup fails with "Admin database schema is not ready".** Back up the Admin database, then run `npm --prefix backend run db:migrate`. The API refuses to listen until both ownership migrations and the `role` / `is_active` columns are present.
 
@@ -222,8 +235,24 @@ Ownership filtering is enforced in the backend: regular and administrator reques
 
 **Guest login is unavailable.** Set `GUEST_USERNAME` and `GUEST_PASSWORD`, ensure the guest account exists, and verify that guest access is enabled in the admin user-management page.
 
-**Translation or analysis does nothing.** These features call external services. Configure the Baidu keys for translation and one of the OpenAI/Gemini providers for analysis. Results are cached per article and page.
+**Translation or analysis does nothing.** These features call external services. Check that the credentials for the corresponding service are configured correctly.
 
 **An update failed.** Deployment scripts do not roll back automatically. Restore the latest backup with `bash deploy/restore-db.sh [backup-file]`, then re-run `bash deploy/update.sh main`.
 
-**Current limitations.** There is no self-registration or password recovery flow; the "Forgot password?" link is not wired to a route. This repository has no URL fetching or article-extraction endpoint — source URLs are stored as metadata only. There is no article-level text-to-speech; only individual word pronunciation uses the browser speech API. No test script is defined in `package.json`; use `npm run lint` and `npm run build` for verification.
+## Known Limitations
+
+- **Account management:** There is no self-registration or password recovery flow; the "Forgot password?" link is not wired to a route.
+- **Article import:** There is no URL fetching or article-extraction endpoint. Source URLs are stored as metadata only; article content must be imported or edited manually.
+- **Text-to-speech:** There is no article-level read-aloud. Only individual word pronunciation uses the browser Speech Synthesis API.
+
+## Verification
+
+Run the following commands for local verification:
+
+- `npm test`: runs the frontend unit tests and backend API tests.
+- `npm run lint`: runs code linting.
+- `npm run build`: builds the project.
+
+Test scripts, coverage boundaries, and the distinction between automated results and production checks are documented in [docs/TESTING.md](docs/TESTING.md).
+
+Production verification items must be executed on site; they are not part of the automated suite and must not be treated as passed.

@@ -5,7 +5,7 @@
 > Maintainer: DevOps Team  
 > Last Updated: 2026-12-06 (accuracy review; deployment procedures unchanged)
 
-This handbook covers deployment and operations only. Technical documentation (architecture, database design, configuration, API, features, implementation and testing) lives in [`docs/`](docs/); start from [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Recovery procedures are in [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md).
+This handbook covers deployment and operations only. Technical documentation (architecture, database design, configuration, API, implementation and testing) lives in [`docs/`](docs/); start from [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Backup and recovery procedures are covered in §7 of this handbook.
 
 ---
 
@@ -475,11 +475,11 @@ The old database is kept as `<db>.displaced-<stamp>` until the restored file pas
 
 **Guest switch policy (R7-1)**: `guest_access_settings.is_active` deliberately remains in the Admin database while Guest articles live in the Guest database. No schema migration or cross-database write is performed. A single-database restore never changes the other database, so after restoring `guest` the switch still has the Admin database's value, and after restoring `admin` the switch comes from that backup while Guest data is current. `restore-db.sh` prints this warning after every successful restore; `check.sh` warns when Guest access is disabled while Guest articles still exist. Operators must review the pairing before reopening Guest access. A future coordinated dual-database restore would need its own migration/rollback design and is out of scope for this batch.
 
-> **Full recovery runbook**: for backup layout and naming, the non-atomic dual-database restore order, post-restore layered health checks (`verify-restore.js`), uploads handling, rollback, and the production verification checklist, see [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md) and [`docs/PRODUCTION_VERIFICATION.md`](docs/PRODUCTION_VERIFICATION.md).
+> **Full recovery runbook**: for backup layout and naming, the non-atomic dual-database restore order, post-restore layered health checks (`verify-restore.js`), uploads handling, and rollback, see §7 of this handbook. Production verification items must be executed on site before any pass claim is made.
 
 ### 7.4 Upload Paths and Temporary File Cleanup
 
-Production must set `UPLOADS_PATH=/data/deepread/uploads` in `.env`. The application, media routes, upload/delete handlers and the cleanup script all resolve the directory through `backend/paths.js`; without the variable, local development falls back to `<project>/uploads`, which is **not** where nginx serves uploads from on a production host. `install.sh` writes the variable into newly generated `.env` files; for an existing `.env` it only warns (it never rewrites secrets-bearing config).
+Production must set `UPLOADS_PATH=/data/deepread/uploads` in `.env`. The application, media routes, upload/delete handlers and the cleanup script all resolve the directory through `backend/paths.js`; without the variable, local development falls back to `<project>/uploads`, which is **not** the directory the application uses for media on a production host. `install.sh` writes the variable into newly generated `.env` files; for an existing `.env` it only warns (it never rewrites secrets-bearing config).
 
 | Setting | Production | Local default |
 |---|---|---|
@@ -1025,7 +1025,7 @@ DeepRead's article editor supports pasting web content with images. When users p
 
 The Node.js backend **must download these images server-side** and save them to local storage (`/uploads/articles/`). Without a proxy, downloads from foreign IPs often timeout or fail.
 
-> **当前实现核对（2026-12-06）**：远程图片下载由 `backend/remote-image-guard.js` 实现——解析全部 DNS 记录、校验均为公网 IP，再用 Undici 自定义连接器**固定到已校验 IP** 建立连接，逐级校验重定向（最多 3 跳），防止 DNS rebinding。该实现**不读取** PM2 配置的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`；一旦设置 `IMAGE_DOWNLOAD_PROXY`，下载会直接返回 `PROXY_NOT_SUPPORTED` 并被禁用（`backend/remote-image-guard.js:388–397`）。因此下节的 Mihomo 代理链路描述的是历史部署环境，不代表当前图片下载路径；代理变量在生产环境的实际影响仍属待验证项，见 [`docs/PRODUCTION_VERIFICATION.md`](docs/PRODUCTION_VERIFICATION.md)。
+> **当前实现核对（2026-12-06）**：远程图片下载由 `backend/remote-image-guard.js` 实现——解析全部 DNS 记录、校验均为公网 IP，再用 Undici 自定义连接器**固定到已校验 IP** 建立连接，逐级校验重定向（最多 3 跳），防止 DNS rebinding。该实现**不读取** PM2 配置的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`；一旦设置 `IMAGE_DOWNLOAD_PROXY`，下载会直接返回 `PROXY_NOT_SUPPORTED` 并被禁用（`backend/remote-image-guard.js:388–397`）。因此下节的 Mihomo 代理链路描述的是历史部署环境，不代表当前图片下载路径；代理变量在生产环境的实际影响仍属待验证项，须现场实测确认。
 
 ### 15.2 Image Download Flow
 

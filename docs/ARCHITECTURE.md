@@ -1,8 +1,7 @@
 # DeepRead 系统架构
 
 > 本文描述当前代码实际实现的架构。所有结论均给出代码证据路径与位置。
-> 部署与运维见 [DEPLOYMENT.md](../DEPLOYMENT.md)；表结构见 [DATABASE_DESIGN.md](./DATABASE_DESIGN.md)；
-> 目录职责见 [DIRECTORY_STRUCTURE.md](./DIRECTORY_STRUCTURE.md)；配置见 [CONFIGURATION.md](./CONFIGURATION.md)。
+> 部署与运维见 [DEPLOYMENT.md](../DEPLOYMENT.md)；表结构见 [DATABASE_DESIGN.md](./DATABASE_DESIGN.md)；配置见 [CONFIGURATION.md](./CONFIGURATION.md)。目录职责以实际文件树为准。
 
 ## 1. 总体形态
 
@@ -53,7 +52,7 @@ Nginx（deploy/nginx.conf）
 | 认证支持 | `backend/password.js`、`backend/client-ip.js` | scrypt 哈希、限流用真实 IP 提取 | `backend/password.js:3–13`、`backend/client-ip.js:33–42` |
 | Guest 开关 | `backend/guest-management.js` | 开关读写、Guest 系统账号、跨库一致性诊断 | `backend/guest-management.js:1–81` |
 | 图片安全 | `backend/remote-image-guard.js` | SSRF 防护的远程图片下载 | `backend/remote-image-guard.js:1–22` |
-| 维护脚本 | `backend/scripts/*.js`、`deploy/*.sh` | 迁移、管理员初始化、备份/恢复/校验 | 见 [DIRECTORY_STRUCTURE.md](./DIRECTORY_STRUCTURE.md) |
+| 维护脚本 | `backend/scripts/*.js`、`deploy/*.sh` | 迁移、管理员初始化、备份/恢复/校验 | `backend/scripts/`、`deploy/` |
 
 ## 4. 请求生命周期
 
@@ -84,7 +83,7 @@ Nginx（deploy/nginx.conf）
 - `backend/db.js:209–217` 建立 `adminDb`、`guestDb`，并通过 `Proxy` + `AsyncLocalStorage` 让 `db` 按当前请求上下文指向正确连接。
 - `backend/server.js:529–545` 的 `isOwnedAccountRequest()` 对普通/管理员返回 `true`（追加 `user_id = ?`），对 Guest 返回 `false`（不追加归属条件，因为整个 Guest 库就是共享空间）。
 - 媒体命名空间与库一致：普通/管理员为 `users/<userId>/`，Guest 为 `guest/<userId>/`（`backend/server.js:62–65`、`2138–2144`）。
-- 两库之间**无跨库事务**；备份/恢复是独立操作，详见 [DISASTER_RECOVERY.md](./DISASTER_RECOVERY.md)。
+- 两库之间**无跨库事务**；备份/恢复是独立操作，详见 [DEPLOYMENT.md](../DEPLOYMENT.md) §7。
 
 ## 6. 认证、会话与权限
 
@@ -150,5 +149,5 @@ Nginx（deploy/nginx.conf）
 
 - 会话存内存，重启即失效，且不支持多实例共享（`backend/server.js:269`）。
 - 双库备份/恢复非原子；Guest 开关在 Admin 库、Guest 数据在 Guest 库，单库恢复后需人工复核（`backend/guest-management.js:51–81`）。
-- `uploads` 目录不在数据库备份链路内，需运维另建文件备份（见 [DISASTER_RECOVERY.md](./DISASTER_RECOVERY.md)）。
+- `uploads` 目录不在数据库备份链路内，需运维另建文件备份。
 - 后台翻译/分析无常驻定时器，关闭时依赖请求自然结束或超时强关。

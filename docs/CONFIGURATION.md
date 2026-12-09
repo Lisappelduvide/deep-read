@@ -99,7 +99,7 @@
 | `deepread-cleanup.timer` | 每日 03:30 | `backend/cleanupUploads.js` | `DEPLOYMENT.md` §7.4；`deploy/deepread-cleanup.timer` |
 | `deepread-deploy.timer` | 每 5 分钟 | `deepread-deploy.sh` → `update.sh main` | `deploy/deepread-deploy.sh:1–20`、`deploy/install.sh:480–497` |
 
-这三个 timer 的生产激活状态**在本地无法验证**，必须按 [PRODUCTION_VERIFICATION.md](./PRODUCTION_VERIFICATION.md) 逐项在执行后填写，不得预设为通过。
+这三个 timer 的生产激活状态**在本地无法验证**，必须在生产环境现场逐项实测确认，不得预设为通过。
 
 ## 6. 敏感信息规则
 

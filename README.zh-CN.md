@@ -1,12 +1,19 @@
 # DeepRead
 
-简体中文 | [English](./README.md)
+简体中文 | [English](./README.md) | [文档站](https://lisappelduvide.github.io/deep-read/)
 
-DeepRead 是一个自托管的、按账号隔离的英文文章阅读工作区。它集成了基于块的文章编辑器、支持分页与高亮/查词的阅读器、生词本，以及可选的 AI 辅助翻译与分析。内容存储在本地 SQLite 中；账号由管理员创建，并可选择启用共享访客账号。
+DeepRead 是一个自托管的英文文章阅读平台，支持多账号与用户数据隔离，旨在提供集文章管理、沉浸式阅读和英语学习于一体的阅读体验。
 
-该应用是 React 单页前端，由 Express API 提供服务。
+## 核心功能
 
-> 本文档描述的行为均已对照当前源码核验。完整生产运维手册参见 [DEPLOYMENT.md](./DEPLOYMENT.md)。
+- 文章管理：基于块（Block）的文章编辑器，支持文章创建与编辑。
+- 在线阅读：提供分页阅读器，支持文本高亮、查词等功能。
+- 生词本：集中管理阅读过程中积累的生词，方便后续复习。
+- AI 辅助学习：集成 AI 翻译与文章分析功能，辅助理解文章内容。
+- 多账号隔离：支持不同账号独立使用，隔离各自的文章、阅读记录及学习数据。
+- 自托管部署：支持自行部署和管理，掌控应用及个人阅读数据。
+
+完整生产运维手册参见 [DEPLOYMENT.md](./DEPLOYMENT.md)。
 
 ## 目录
 
@@ -20,20 +27,21 @@ DeepRead 是一个自托管的、按账号隔离的英文文章阅读工作区�
 - [配置说明](#配置说明)
 - [用户角色与权限](#用户角色与权限)
 - [数据存储](#数据存储)
-- [常见问题与已知限制](#常见问题与已知限制)
+- [常见问题](#常见问题)
+- [当前限制](#当前限制)
+- [验证方式](#验证方式)
 
 ## 功能特性
 
-| 领域 | 代码中的实际实现 |
+| 领域 | 实现 |
 |---|---|
-| 文章库 | 使用块编辑器创建和编辑文章（`text` / `image` 块）。支持粘贴 HTML、拖入或粘贴图片、导入 `.txt` 文件，并记录来源 URL/作者元数据。可浏览、按标题或标签搜索、排序和打标签（每页 10 条）。 |
-| 阅读器 | 按每页 1,800 个字符分页，保留图片块，恢复每篇文章上次阅读的页码，调整字号（12–32 px），并切换亮色/暗色主题。 |
-| 标注 | 点击单词即可查词；选中文本可保存高亮/下划线及笔记；自动强调生词本中已有的单词。高亮内容提供全局与单篇两种汇总视图。 |
-| 生词本 | 保存单词时可记录释义、音标、词性、例句、文章上下文以及间隔重复（SRS）调度字段。支持搜索、排序和按文章分组。提供仅管理员可用的 Eudic 同步接口。 |
-| 翻译与分析 | 通过 Baidu AI 文本翻译实现逐页翻译，通过 OpenAI、Gemini 或本地回退方案实现句子级分析。结果缓存于 SQLite，可按文章清除。这些功能需要外部 API 凭据。 |
-| 媒体 | 上传图片会转换为 WebP 并生成缩略图，按账号目录存储，且只能通过归属校验后的路由访问。远程图片 URL 会经过校验（仅 http/https、屏蔽私网地址、限制 10 MB）。 |
-| 管理 | 概览统计，创建/启用/停用/删除账号，重置密码，导出账号数据，以及切换访客访问开关。 |
-| 可移植性 | 用户可将自身数据导出为 JSON。项目提供数据库备份、恢复、导入和迁移脚本。 |
+| 文章库 | 支持通过块式编辑器创建和编辑文章，可直接粘贴文字和图片，也可导入 TXT 文件；支持记录文章来源 URL 和作者信息，并提供文章浏览、搜索、排序及标签管理功能，方便统一整理和查找。 |
+| 阅读器 | 按每页 1,800 个字符分页，记录上次阅读进度，调整字号大小，切换白天/黑夜主题。 |
+| 标注 | 点击单词即可查词；选中文本可标记下划线并添加笔记；高亮生词本中已有的单词。 |
+| 生词本 | 保存单词时可记录释义、音标、词性、例句、文章上下文。支持搜索、排序和按文章分组单词。Eudic 同步已对所有角色禁用（接口返回 403）。 |
+| 翻译与分析 | 支持通过 Baidu AI 实现文章逐页翻译，并集成 OpenAI、Gemini 及本地回退方案，提供段落与句子级分析功能。使用相关 AI 服务需要配置个人 API 凭据。 |
+| 管理 | 概览统计，创建/启用/停用/删除账号，重置密码，导出账号数据，以及启用或停用游客账号。 |
+| 可移植性 | 用户可将自身数据导出为 JSON。本项目提供数据库备份、恢复、导入和迁移脚本。 |
 
 ## 技术栈
 
@@ -79,7 +87,7 @@ deep-read/
 - **Node.js 22 或更高版本。** `deploy/install.sh` 会拒绝更低版本，且 Vite 8 要求 Node 22.13+ 或 24+。
 - 部署与迁移脚本需要 **npm**、**Git** 以及 SQLite 命令行工具（`sqlite3`）。
 - 生产环境：一台具备 `sudo` 的 Ubuntu 主机，并安装 PM2、Nginx 和 systemd。`deploy/install.sh` 会安装系统包和 PM2，且要求以非 root 的 `ubuntu` 用户运行。
-- 翻译、AI 分析、词典查询和 Eudic 同步需要可选的外部账号。缺少相应凭据时，这些功能不可用。
+- 翻译、AI 分析和词典查询需要外部账号；当缺少相应凭据时，无法使用对应的功能。
 
 ## 安装
 
@@ -102,7 +110,8 @@ npm --prefix backend run db:migrate
 npm --prefix backend run db:bootstrap-administrator
 ```
 
-`db:migrate` 会对配置的 Admin 数据库应用账号归属迁移。`db:bootstrap-administrator` 是交互式命令，会询问用户名和密码；若已存在管理员，则会拒绝执行。`.env` 中的 `AUTH_USERNAME` / `AUTH_PASSWORD` 组合在启动时创建的是**普通账号**，而不是管理员。
+`db:migrate` 会对配置的 Admin 数据库应用账号归属迁移。`db:bootstrap-administrator` 是交互式命令，会询问用户名和密码；若已存在管理员，则会拒绝执行。
+`.env` 中的 `AUTH_USERNAME` / `AUTH_PASSWORD` 组合在启动时创建的是**普通账号**，而不是管理员。
 
 ## 本地开发
 
@@ -155,7 +164,7 @@ npm run db:restore -- /path/to/backup.db
 
 `update.sh` 会校验环境、要求工作区干净、通过 `git pull --ff-only` 拉取代码、重装依赖、备份数据库、执行迁移、重新构建前端、以更新后的环境重启 PM2，并检查健康端点。脚本没有自动回滚：如果更新在迁移之后失败，需要手动恢复数据库备份。
 
-系统可能安装了 `deepread-deploy.timer` 单元，用于每五分钟检查 GitHub 并调用 `update.sh main`。请在主机上执行 `systemctl status deepread-deploy.timer` 查看状态；若该定时器已禁用或停止，请手动运行 `update.sh`。
+系统已安装 `deepread-deploy.timer` ，每五分钟检查 GitHub 并调用 `update.sh main`。请执行 `systemctl status deepread-deploy.timer` 查看状态；若该定时器已禁用或停止，请手动运行 `update.sh`。
 
 | 运行时路径 | 用途 |
 |---|---|
@@ -170,7 +179,7 @@ Nginx 监听 80 端口，并把 `/api/`、`/uploads/` 以及所有 SPA 路由代
 
 ## 配置说明
 
-此处不包含任何密钥值。请复制模板并填入自己的配置。
+此处不包含任何密钥值。请复制模板并填入自己的配置信息。
 
 | 变量 | 用途 | 必填 / 默认值 |
 |---|---|---|
@@ -188,23 +197,26 @@ Nginx 监听 80 端口，并把 `/api/`、`/uploads/` 以及所有 SPA 路由代
 | `OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_API_MODE`, `OPENAI_MODEL` | OpenAI 兼容的分析服务 | 若配置了其他提供方，则为可选 |
 | `GOOGLE_GEMINI_API_KEY`, `GOOGLE_GEMINI_MODEL` | Gemini 分析 | 若配置了其他提供方，则为可选 |
 | `MERRIAM_WEBSTER_LEARNERS_KEY` | 词典查询 | 可选 |
-| `EUDIC_TOKEN` | Eudic 生词同步 | 可选 |
-| `IMAGE_DOWNLOAD_PROXY` | 下载远程图片时使用的代理 | 可选 |
+| `EUDIC_TOKEN` | 旧的 Eudic 辅助函数会读取，但同步接口已对所有角色禁用 | 不生效 |
+| `IMAGE_DOWNLOAD_PROXY` | 一旦设置即**禁用**远程图片下载（`PROXY_NOT_SUPPORTED`） | 如需远程图片导入请留空 |
 | `LEGACY_OWNER` | 归属迁移脚本使用的旧账号所有者 | `deploy/migrate.sh` 中默认为 `carolc` |
+| `BACKUP_DIR`、`BACKUP_RETENTION` | 备份输出目录与每库保留份数（`0` 表示不裁剪） | 默认 `<db-dir>/backups`、`30` |
+| `UPLOAD_TEMP_TTL_HOURS` | 未被引用临时上传文件的清理时限 | `24` 小时 |
+| `SHUTDOWN_TIMEOUT_MS` | 优雅关闭时在途请求的超时时间 | `4000` 毫秒 |
 
-模板中的 `ADMIN_KEY`、`TRANSLATE_PROVIDER` 和 `TRANSLATE_API_KEY` 项**当前服务端不会读取**。翻译路由始终使用 Baidu；代码中存在腾讯相关配置，但该路由不会选用它。
+模板中的 `ADMIN_KEY`、`TRANSLATE_PROVIDER` 和 `TRANSLATE_API_KEY` 项**当前服务端不会读取**。翻译路由始终使用 Baidu；代码中存在腾讯相关配置，但该路由不会选用它。完整变量清单见 [docs/CONFIGURATION.md](docs/CONFIGURATION.md)。
 
 会话保存在进程内存中，通过已签名的 `HttpOnly`、`SameSite=Lax` Cookie（`deepread_session`）传递，有效期为 14 天。API 重启后会话即失效，且不会在多个进程间共享。登录尝试按 IP 限流为每 15 分钟 10 次。
 
 ## 用户角色与权限
 
-| 角色 | 创建方式 | 能力 |
+| 角色 | 创建方式 | 权限 |
 |---|---|---|
-| 管理员（Administrator） | 通过交互式 `db:bootstrap-administrator` 命令创建 | 管理概览，创建/启用/停用/重置/删除/导出账号，切换访客访问，Eudic 同步，以及正常的阅读功能。界面将管理员限制在首页和用户管理页。 |
-| 普通用户（User） | 由管理员通过 `/api/admin/users` 创建 | 管理自己的文章、标签、生词、高亮、主题与字号设置，自助修改密码以及导出 JSON。 |
-| 访客（Guest） | 访客访问开启时，可从独立的 Guest 数据库使用共享登录 | 访问共享的访客数据空间；无法自助修改密码。关闭访客访问会使所有访客会话失效。 |
+| 管理员（Administrator） | 通过交互式 `db:bootstrap-administrator` 命令创建 | 管理用户，可创建/启用/停用/重置/删除/导出账号。 |
+| 普通用户（User） | 由管理员通过 `/api/admin/users` 创建 | 管理个人账号的文章、标签和生词，可自助修改密码以及导出 JSON阅读数据。 |
+| 访客（Guest） | 访客访问开启时，可从独立的 Guest 数据库使用共享登录 | 功能同普通用户 (User)，但访客的数据共享。 |
 
-归属过滤由后端强制执行：普通用户和管理员的请求按其账号 ID 与数据库限定范围，访客会话则使用 Guest 数据库。前端的角色检查只控制导航；`/api/admin/*` 接口会独立校验管理员权限。密码以加盐 `scrypt` 哈希存储。自助修改密码要求至少 8 个字符；管理员创建或重置的密码要求至少 12 个字符。
+自助修改密码要求至少 8 个字符；管理员创建或重置的密码要求至少 12 个字符。
 
 ## 数据存储
 
@@ -214,16 +226,28 @@ Nginx 监听 80 端口，并把 `/api/`、`/uploads/` 以及所有 SPA 路由代
 - **浏览器状态：** 主题和阅读器字号存储在 `localStorage` 中；草稿与每篇文章的阅读状态按数据库和账号 ID 划分命名空间。
 - **备份：** `deploy/backup-db.sh` 通过 WAL 安全快照创建备份并执行完整性检查，保留最近 30 份。`deploy/restore-db.sh` 会停止 PM2、创建恢复前备份、替换数据库、清理 WAL/SHM 文件，并重新执行健康检查。
 
-## 常见问题与已知限制
+## 常见问题
 
-**启动失败并提示“Admin database schema is not ready”。** 请先备份 Admin 数据库，然后运行 `npm --prefix backend run db:migrate`。在归属迁移和 `role` / `is_active` 列都存在之前，API 会拒绝监听端口。
+- **启动失败，提示 `Admin database schema is not ready`：** 请先备份 Admin 数据库，然后运行 `npm --prefix backend run db:migrate` 执行数据库迁移。归属迁移以及 `role`、`is_active` 列全部就绪之前，API 不会监听端口。
+- **`AUTH_USERNAME` 账号无法访问管理页面：** `AUTH_USERNAME` 对应的是普通账号，并非管理员。请运行 `npm --prefix backend run db:bootstrap-administrator` 创建管理员账号。
+- **访客无法登录：** 请检查是否已配置 `GUEST_USERNAME` 和 `GUEST_PASSWORD`，确认访客账号已创建，并在管理端的用户管理页面检查访客访问权限是否已开启。
+- **翻译或分析功能无响应：** 相关功能依赖外部 AI 服务，请检查对应服务的 API 凭据是否已正确配置。
+- **更新失败：** 部署脚本不会自动回滚。请先运行 `bash deploy/restore-db.sh [backup-file]` 恢复备份，再运行 `bash deploy/update.sh main` 重新执行更新。
 
-**`AUTH_USERNAME` 账号无法打开管理页面。** 它是普通账号。请使用 `npm --prefix backend run db:bootstrap-administrator` 创建管理员。
+## 当前限制
 
-**访客无法登录。** 请设置 `GUEST_USERNAME` 和 `GUEST_PASSWORD`，确认访客账号已存在，并在管理端用户管理页面核实访客访问已开启。
+- **账号管理**：暂不支持用户自主注册和密码找回，登录页面中的「Forgot password?」功能尚未实现。
+- **文章导入**：不支持通过 URL 自动抓取网页或提取正文。来源 URL 仅作为文章元数据保存，需要用户自行导入或编辑文章内容。
+- **文本转语音**：暂不支持整篇文章朗读。目前仅单词发音功能使用浏览器 Speech Synthesis API。
 
-**翻译或分析没有反应。** 这些功能会调用外部服务。请为翻译配置 Baidu 密钥，并为分析配置 OpenAI 或 Gemini 提供方之一。结果按文章和页码缓存。
+## 验证方式
 
-**更新失败。** 部署脚本不会自动回滚。请使用 `bash deploy/restore-db.sh [backup-file]` 恢复最近的备份，然后重新运行 `bash deploy/update.sh main`。
+运行以下命令进行本地验证：
 
-**当前限制。** 项目没有自助注册或密码找回流程；“Forgot password?” 链接未接到任何路由。本仓库没有 URL 抓取或正文提取接口——来源 URL 仅作为元数据存储。没有文章级文本转语音；只有单词发音使用浏览器语音 API。`package.json` 中未定义测试脚本；可使用 `npm run lint` 和 `npm run build` 进行验证。
+- `npm test`：运行前端单元测试和后端 API 测试。
+- `npm run lint`：执行代码规范检查。
+- `npm run build`：执行项目构建。
+
+测试脚本、覆盖范围、自动化测试结果与生产环境验证之间的区别，详见 [docs/TESTING.md](docs/TESTING.md)。
+
+生产验证项目必须在生产环境现场执行，不属于自动化测试范围，不得视为已通过。

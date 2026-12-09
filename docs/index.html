@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="DeepRead documentation - self-hosted English article reading and learning platform" />
+    <title>DeepRead · 文档</title>
+    <link rel="stylesheet" href="./assets/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#top" aria-label="DeepRead home">
+        <span class="brand-mark" aria-hidden="true">DR</span>
+        <span class="brand-name">DeepRead</span>
+        <span class="brand-tag" data-i18n="brandTag">文档</span>
+      </a>
+      <button
+        id="lang-toggle"
+        class="lang-toggle"
+        type="button"
+        aria-label="Switch language"
+        title="简体中文 / English"
+      >
+        <span class="lang-current" id="lang-current">简体中文</span>
+        <span class="lang-icon" aria-hidden="true">⇄</span>
+      </button>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="Table of contents">
+        <nav id="toc" class="toc"></nav>
+      </aside>
+
+      <main id="main" class="content" tabindex="-1"></main>
+    </div>
+
+    <footer class="footer">
+      <span data-i18n="footerText">DeepRead · 自托管的英文阅读与学习平台</span>
+      <span class="footer-meta">
+        <span data-i18n="footerMeta">本文档依据仓库实际代码与 README 编写</span>
+      </span>
+    </footer>
+
+    <script src="./assets/app.js"></script>
+  </body>
+</html>
