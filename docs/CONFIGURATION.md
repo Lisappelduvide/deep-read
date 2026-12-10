@@ -2,7 +2,26 @@
 
 > 本文只记录变量名、作用与代码位置，**不包含任何密钥、Token 或密码值**。
 > 证据来源：对 `backend/**/*.js`（排除 test）、`deploy/*` 与两个 `.env.example` 的全量检索，位置见下表。
-> 部署路径与运维流程见 [DEPLOYMENT.md](../DEPLOYMENT.md)；架构见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+
+| 相关文档 | 内容 |
+|---|---|
+| [DEPLOYMENT.md](../DEPLOYMENT.md) | 部署路径与运维流程 |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) §8 | 外部服务依赖 |
+| [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) | 双库表结构 |
+
+<details>
+<summary>目录</summary>
+
+1. [配置加载顺序](#1-配置加载顺序)
+2. [服务端实际读取的环境变量](#2-服务端实际读取的环境变量)
+3. [模板中存在但当前服务端不读取的配置](#3-模板中存在但当前服务端不读取的配置)
+4. [PM2 与部署配置（`deploy/ecosystem.config.cjs`）](#4-pm2-与部署配置deployecosystemconfigcjs)
+5. [定时任务配置](#5-定时任务配置)
+6. [敏感信息规则](#6-敏感信息规则)
+
+</details>
+
+---
 
 ## 1. 配置加载顺序
 

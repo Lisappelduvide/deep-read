@@ -2,7 +2,27 @@
 
 > 本文以当前代码与实际数据库结构为准。**Admin 库（`app.db`）与 Guest 库（`guest.db`）是结构不同的两个 SQLite 文件**，不可混为一谈。
 > 表结构证据：`backend/db.js:13–64`、`deploy/migrations/001-account-ownership.sql`、`deploy/migrations/002-strict-ownership-and-account-status.sql`，以及对本地 `data/app.db`、`data/guest.db` 的只读查询（2026-12-06）。
-> 部署与备份/恢复见 [DEPLOYMENT.md](../DEPLOYMENT.md) §7。
+
+| 相关文档 | 内容 |
+|---|---|
+| [DEPLOYMENT.md](../DEPLOYMENT.md) §7 | 备份与恢复 |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) §5 | 双库与游客隔离 |
+| [CONFIGURATION.md](./CONFIGURATION.md) | 数据库路径配置 |
+
+<details>
+<summary>目录</summary>
+
+1. [双库总览](#1-双库总览)
+2. [Admin 库表结构](#2-admin-库表结构)
+3. [Guest 库表结构](#3-guest-库表结构)
+4. [启动迁移与就绪检查](#4-启动迁移与就绪检查)
+5. [版本化归属迁移](#5-版本化归属迁移)
+6. [数据归属与查询约束](#6-数据归属与查询约束)
+7. [本地库快照（仅供参照，非生产数据）](#7-本地库快照仅供参照非生产数据)
+
+</details>
+
+---
 
 ## 1. 双库总览
 

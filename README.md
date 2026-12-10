@@ -2,6 +2,12 @@
 
 English | [简体中文](./README.zh-CN.md) | [Documentation](https://lisappelduvide.github.io/deep-read/)
 
+<div align="center">
+
+![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white) ![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white) ![Vite 8](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white) ![Express 5](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white) ![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white) [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-0b7285)](https://lisappelduvide.github.io/deep-read/)
+
+</div>
+
 DeepRead is a self-hosted platform for reading English articles with multi-account support and data isolation. It brings together article management, immersive reading, and English learning in one experience.
 
 ## Highlights
@@ -13,9 +19,12 @@ DeepRead is a self-hosted platform for reading English articles with multi-accou
 - Multi-account isolation: separate accounts with isolated articles, reading progress, and learning data.
 - Self-hosted deployment: deploy and manage the app yourself, keeping control of the application and your reading data.
 
-For the full production runbook, see [DEPLOYMENT.md](./DEPLOYMENT.md).
+> **Note:** For the full production runbook, see [DEPLOYMENT.md](./DEPLOYMENT.md).
 
 ## Contents
+
+<details>
+<summary>Show all sections</summary>
 
 - [Features](#features)
 - [Tech Stack](#tech-stack)
@@ -31,17 +40,19 @@ For the full production runbook, see [DEPLOYMENT.md](./DEPLOYMENT.md).
 - [Known Limitations](#known-limitations)
 - [Verification](#verification)
 
+</details>
+
 ## Features
 
 | Area | Implementation |
 |---|---|
-| Article library | Create and edit articles in a block-based editor. Paste text and images, import `.txt` files, record source URL and author metadata, and browse, search, sort, and tag articles — all in one place. |
-| Reader | Paginates text at 1,800 characters per page, remembers the last reading position, adjusts font size, and switches between light and dark themes. |
-| Annotations | Click a word to look it up; select text to add underlines and notes; automatically emphasize words already in the vocabulary notebook. |
-| Vocabulary | Save words with definition, phonetic, part of speech, example, and article context. Search, sort, and group by article. Eudic sync is disabled for all roles (the API returns 403). |
-| Translation and analysis | Per-page translation through Baidu AI, with paragraph- and sentence-level analysis through OpenAI, Gemini, or a local fallback. External API credentials are required. |
-| Administration | Overview statistics, create/enable/disable/delete accounts, reset passwords, export account data, and toggle guest access. |
-| Portability | Users can export their own data as JSON. Database backup, restore, import, and migration scripts are provided. |
+| 📚 Article library | Create and edit articles. Paste text and images, import `.txt` files, record source URL and author metadata, and browse, search, sort, and tag articles — all in one place. |
+| 📖 Reader | Paginates text at 1,800 characters per page, remembers the last reading position, adjusts font size, and switches between light and dark themes. |
+| ✏️ Annotations | Click a word to look it up; select text to add underlines and notes; automatically emphasize words already in the vocabulary notebook. |
+| 🔤 Vocabulary | Save words with definition, phonetic, part of speech, example, and article context. Search, sort, and group by article. Eudic sync is disabled for all roles (the API returns 403). |
+| 🌐 Translation and analysis | Per-page translation through Baidu AI, with paragraph- and sentence-level analysis through OpenAI, Gemini, or a local fallback. External API credentials are required. |
+| ⚙️ Administration | Overview statistics, create/enable/disable/delete accounts, reset passwords, export account data, and toggle guest access. |
+| 📦 Portability | Users can export their own data as JSON. Database backup, restore, import, and migration scripts are provided. |
 
 ## Tech Stack
 
@@ -87,7 +98,7 @@ deep-read/
 - **Node.js 22 or newer.** `deploy/install.sh` rejects older versions, and Vite 8 requires Node 22.13+ or 24+.
 - **npm**, **Git**, and the SQLite CLI (`sqlite3`) for the deployment and migration scripts.
 - For production: an Ubuntu host with `sudo`, PM2, Nginx, and systemd. `deploy/install.sh` installs the system packages and PM2 itself and expects a non-root `ubuntu` user.
-- External accounts are needed for translation, AI analysis, and dictionary lookups; the corresponding features are unavailable without the required credentials.
+- Translation, analysis and dictionary look-ups require a personal account; if the relevant key is missing, these functions cannot be used.
 
 ## Installation
 
@@ -229,15 +240,40 @@ Self-service password changes require at least 8 characters; administrator-creat
 
 ## FAQ
 
-**Startup fails with "Admin database schema is not ready".** Back up the Admin database, then run `npm --prefix backend run db:migrate`. The API refuses to listen until both ownership migrations and the `role` / `is_active` columns are present.
+<details>
+<summary>Startup fails with "Admin database schema is not ready"</summary>
 
-**The `AUTH_USERNAME` account cannot open administration pages.** It is a regular account. Create an administrator with `npm --prefix backend run db:bootstrap-administrator`.
+Back up the Admin database, then run `npm --prefix backend run db:migrate`. The API refuses to listen until both ownership migrations and the `role` / `is_active` columns are present.
 
-**Guest login is unavailable.** Set `GUEST_USERNAME` and `GUEST_PASSWORD`, ensure the guest account exists, and verify that guest access is enabled in the admin user-management page.
+</details>
 
-**Translation or analysis does nothing.** These features call external services. Check that the credentials for the corresponding service are configured correctly.
+<details>
+<summary>The `AUTH_USERNAME` account cannot open administration pages</summary>
 
-**An update failed.** Deployment scripts do not roll back automatically. Restore the latest backup with `bash deploy/restore-db.sh [backup-file]`, then re-run `bash deploy/update.sh main`.
+It is a regular account. Create an administrator with `npm --prefix backend run db:bootstrap-administrator`.
+
+</details>
+
+<details>
+<summary>Guest login is unavailable</summary>
+
+Set `GUEST_USERNAME` and `GUEST_PASSWORD`, ensure the guest account exists, and verify that guest access is enabled in the admin user-management page.
+
+</details>
+
+<details>
+<summary>Translation or analysis does nothing</summary>
+
+These features call external services. Check that the credentials for the corresponding service are configured correctly.
+
+</details>
+
+<details>
+<summary>An update failed</summary>
+
+Deployment scripts do not roll back automatically. Restore the latest backup with `bash deploy/restore-db.sh [backup-file]`, then re-run `bash deploy/update.sh main`.
+
+</details>
 
 ## Known Limitations
 

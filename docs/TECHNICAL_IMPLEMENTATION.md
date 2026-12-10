@@ -1,9 +1,34 @@
 # DeepRead 技术实现说明
 
 > 本文只记录**底层机制与代码级实现**：数据如何在进程、数据库和文件系统之间流转，以及关键不变量如何被保证。
-> 接口逐个契约见 [API_REFERENCE.md](./API_REFERENCE.md)；
-> 变量名清单见 [CONFIGURATION.md](./CONFIGURATION.md)；总体分层见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 > 所有结论均附当前代码位置；未验证事项明确标注。
+
+| 相关文档 | 内容 |
+|---|---|
+| [API_REFERENCE.md](./API_REFERENCE.md) | 47 个接口逐个契约 |
+| [CONFIGURATION.md](./CONFIGURATION.md) | 环境变量清单 |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | 总体分层 |
+| [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) §5 | 归属迁移 |
+
+<details>
+<summary>目录</summary>
+
+1. [启动门禁与关闭流程](#1-启动门禁与关闭流程)
+2. [请求上下文与双库路由](#2-请求上下文与双库路由)
+3. [认证与会话实现](#3-认证与会话实现)
+4. [角色守卫实现](#4-角色守卫实现)
+5. [文章保存：并发锁与三阶段提交](#5-文章保存并发锁与三阶段提交)
+6. [媒体处理与访问控制](#6-媒体处理与访问控制)
+7. [远程图片下载的 SSRF 防护](#7-远程图片下载的-ssrf-防护)
+8. [翻译、分析与缓存](#8-翻译分析与缓存)
+9. [导入导出与批量同步](#9-导入导出与批量同步)
+10. [备份、恢复与校验脚本](#10-备份恢复与校验脚本)
+11. [测试相关代码钩子](#11-测试相关代码钩子)
+12. [已知实现边界](#12-已知实现边界)
+
+</details>
+
+---
 
 ## 1. 启动门禁与关闭流程
 
@@ -52,7 +77,8 @@
 
 - 管理端有四个接口只挂 `requireAdministrator`（`POST /api/admin/users`、`PATCH /api/admin/users/:id`、`PATCH /api/admin/users/:id/password`、`GET /api/admin/users/:id/export`），另外四个使用 `requireAdministratorDatabase`（`GET /api/admin/overview`、`GET /api/admin/users`、`PATCH /api/admin/guest`、`DELETE /api/admin/users/:id`）。逐行证据：`backend/server.js:619`、`629`、`643`、`663`、`691`、`712`、`837`、`917`。该差异有测试覆盖（`backend/test/admin-business-access.test.js`）。
 - Eudic 同步接口在鉴权后无条件返回 403，属于产品决策而非配置缺失（`backend/server.js:1912–1920`）。
-- **待确认（第一批遗留）**：`POST /api/auth/change-password` 只挂 `requireAuth`，未见服务端 Guest 角色排除；当前“Guest 不可自助改密”仅由前端隐藏入口实现（`src/components/ui/UserMenu.jsx:96–102`）。
+
+> **待确认（第一批遗留）：** `POST /api/auth/change-password` 只挂 `requireAuth`，未见服务端 Guest 角色排除；当前“Guest 不可自助改密”仅由前端隐藏入口实现（`src/components/ui/UserMenu.jsx:96–102`）。
 
 ## 5. 文章保存：并发锁与三阶段提交
 

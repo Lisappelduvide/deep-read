@@ -1,8 +1,35 @@
 # DeepRead API 接口说明
 
 > 本文覆盖 `backend/server.js` 中**当前实际注册的全部 47 个 `app.get/post/patch/delete` 路由**，以及 `express.static` / SPA 回退行为。
-> 逐条证据为 `backend/server.js` 的行号；权限语义见 [ARCHITECTURE.md](./ARCHITECTURE.md) §6 与 [TECHNICAL_IMPLEMENTATION.md](./TECHNICAL_IMPLEMENTATION.md) §4。
-> 部署与 Nginx 代理见 [DEPLOYMENT.md](../DEPLOYMENT.md)。本文不包含任何真实凭据。
+> 逐条证据为 `backend/server.js` 的行号。本文不包含任何真实凭据。
+
+| 相关文档 | 内容 |
+|---|---|
+| [ARCHITECTURE.md](./ARCHITECTURE.md) §6 | 权限语义 |
+| [TECHNICAL_IMPLEMENTATION.md](./TECHNICAL_IMPLEMENTATION.md) §4 | 角色守卫实现 |
+| [DEPLOYMENT.md](../DEPLOYMENT.md) | 部署与 Nginx 代理 |
+| [TESTING.md](./TESTING.md) | 接口行为的测试覆盖 |
+
+<details>
+<summary>目录</summary>
+
+1. [通用约定](#1-通用约定)
+2. [认证与会话（4 个）](#2-认证与会话4-个)
+3. [管理端（8 个）](#3-管理端8-个)
+4. [数据导出（2 个）](#4-数据导出2-个)
+5. [文章（8 个）](#5-文章8-个)
+6. [标签（7 个）](#6-标签7-个)
+7. [媒体访问（5 个）](#7-媒体访问5-个)
+8. [生词本（6 个）](#8-生词本6-个)
+9. [词典 / Eudic（2 个）](#9-词典--eudic2-个)
+10. [同步 / 翻译 / 分析（3 个）](#10-同步--翻译--分析3-个)
+11. [健康检查与静态资源（3 项）](#11-健康检查与静态资源3-项)
+12. [权限速查与完整性核对](#12-权限速查与完整性核对)
+13. [未解决 / 待确认](#13-未解决--待确认)
+
+</details>
+
+---
 
 ## 1. 通用约定
 

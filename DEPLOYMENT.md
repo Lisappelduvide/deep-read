@@ -1,15 +1,33 @@
 # DeepRead Production Deployment Handbook
 
-> Version: 2.0  
-> Target Environment: Ubuntu 24.04 LTS / Node.js 22 / React + Vite / Express / SQLite / PM2 / Nginx  
-> Maintainer: DevOps Team  
-> Last Updated: 2026-12-06 (accuracy review; deployment procedures unchanged)
+<div align="center">
+
+![Version 2.0](https://img.shields.io/badge/version-2.0-blue)
+![Ubuntu 24.04](https://img.shields.io/badge/Ubuntu-24.04%20LTS-orange?logo=ubuntu&logoColor=white)
+![Node.js 22](https://img.shields.io/badge/Node.js-22-339933?logo=node.js&logoColor=white)
+![React + Vite](https://img.shields.io/badge/React%20%2B%20Vite-61DAFB?logo=react&logoColor=white)
+![Express 5](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)
+![SQLite WAL](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)
+![PM2](https://img.shields.io/badge/PM2-5.x-2CA9E1)
+![Nginx](https://img.shields.io/badge/Nginx-1.24%2B-009639?logo=nginx&logoColor=white)
+
+</div>
+
+| | |
+|---|---|
+| **Version** | 2.0 |
+| **Target environment** | Ubuntu 24.04 LTS / Node.js 22 / React + Vite / Express / SQLite / PM2 / Nginx |
+| **Maintainer** | DevOps Team |
+| **Last updated** | 2026-12-06 (accuracy review; deployment procedures unchanged) |
 
 This handbook covers deployment and operations only. Technical documentation (architecture, database design, configuration, API, implementation and testing) lives in [`docs/`](docs/); start from [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Backup and recovery procedures are covered in §7 of this handbook.
 
 ---
 
 ## Table of Contents
+
+<details>
+<summary>Show all sections</summary>
 
 1. [System Requirements](#1-system-requirements)
 2. [Server Initialization](#2-server-initialization)
@@ -27,6 +45,8 @@ This handbook covers deployment and operations only. Technical documentation (ar
 14. [HTTP/IP Environment Compatibility](#14-httpip-environment-compatibility)
 15. [Mihomo External Image Proxy](#15-mihomo-external-image-proxy)
 16. [Appendix: Quick Reference Card](#appendix-quick-reference-card)
+
+</details>
 
 ---
 
@@ -60,7 +80,7 @@ This handbook covers deployment and operations only. Technical documentation (ar
 
 ### 2.1 Create Deployment User `ubuntu`
 
-> Skip if your cloud provider already provides `ubuntu` user (AWS EC2, Alibaba Cloud ECS, etc.)
+> **Note:** Skip if your cloud provider already provides `ubuntu` user (AWS EC2, Alibaba Cloud ECS, etc.)
 
 ```bash
 # Run as root

@@ -2,6 +2,12 @@
 
 简体中文 | [English](./README.md) | [文档站](https://lisappelduvide.github.io/deep-read/)
 
+<div align="center">
+
+![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white) ![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white) ![Vite 8](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white) ![Express 5](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white) ![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white) [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-0b7285)](https://lisappelduvide.github.io/deep-read/)
+
+</div>
+
 DeepRead 是一个自托管的英文文章阅读平台，支持多账号与用户数据隔离，旨在提供集文章管理、沉浸式阅读和英语学习于一体的阅读体验。
 
 ## 核心功能
@@ -10,12 +16,15 @@ DeepRead 是一个自托管的英文文章阅读平台，支持多账号与用�
 - 在线阅读：提供分页阅读器，支持文本高亮、查词等功能。
 - 生词本：集中管理阅读过程中积累的生词，方便后续复习。
 - AI 辅助学习：集成 AI 翻译与文章分析功能，辅助理解文章内容。
-- 多账号隔离：支持不同账号独立使用，隔离各自的文章、阅读记录及学习数据。
-- 自托管部署：支持自行部署和管理，掌控应用及个人阅读数据。
+- 多账号隔离：支持不同账号独立使用，各自的文章、阅读记录及学习数据隔离。
+- 自托管部署：支持自行部署网站和管理个人阅读数据。
 
-完整生产运维手册参见 [DEPLOYMENT.md](./DEPLOYMENT.md)。
+> **提示：** 完整生产运维手册参见 [DEPLOYMENT.md](./DEPLOYMENT.md)。
 
 ## 目录
+
+<details>
+<summary>展开全部章节</summary>
 
 - [功能特性](#功能特性)
 - [技术栈](#技术栈)
@@ -31,17 +40,19 @@ DeepRead 是一个自托管的英文文章阅读平台，支持多账号与用�
 - [当前限制](#当前限制)
 - [验证方式](#验证方式)
 
+</details>
+
 ## 功能特性
 
 | 领域 | 实现 |
 |---|---|
-| 文章库 | 支持通过块式编辑器创建和编辑文章，可直接粘贴文字和图片，也可导入 TXT 文件；支持记录文章来源 URL 和作者信息，并提供文章浏览、搜索、排序及标签管理功能，方便统一整理和查找。 |
-| 阅读器 | 按每页 1,800 个字符分页，记录上次阅读进度，调整字号大小，切换白天/黑夜主题。 |
-| 标注 | 点击单词即可查词；选中文本可标记下划线并添加笔记；高亮生词本中已有的单词。 |
-| 生词本 | 保存单词时可记录释义、音标、词性、例句、文章上下文。支持搜索、排序和按文章分组单词。Eudic 同步已对所有角色禁用（接口返回 403）。 |
-| 翻译与分析 | 支持通过 Baidu AI 实现文章逐页翻译，并集成 OpenAI、Gemini 及本地回退方案，提供段落与句子级分析功能。使用相关 AI 服务需要配置个人 API 凭据。 |
-| 管理 | 概览统计，创建/启用/停用/删除账号，重置密码，导出账号数据，以及启用或停用游客账号。 |
-| 可移植性 | 用户可将自身数据导出为 JSON。本项目提供数据库备份、恢复、导入和迁移脚本。 |
+| 📚 文章库 | 创建和编辑文章，可以直接粘贴文字和图片、导入 TXT 文件，记录文章来源 URL 和作者信息，并提供文章浏览、搜索、排序及标签管理功能，方便统一整理和查找。 |
+| 📖 阅读器 | 按每页 1,800 个字符分页，记录上次阅读进度，调整字号大小，切换白天/黑夜主题。 |
+| ✏️ 标注 | 点击单词即可查词；选中文本可标记下划线并添加笔记；高亮生词本中已有的单词。 |
+| 🔤 生词本 | 保存单词时可记录释义、音标、词性、例句、文章上下文。支持搜索、排序和按文章分组单词。Eudic 同步已对所有角色禁用（接口返回 403）。 |
+| 🌐 翻译与分析 | 支持通过 Baidu AI 实现文章逐页翻译，并集成 OpenAI、Gemini 及本地回退方案，提供段落与句子级分析功能。使用相关 AI 服务需要配置个人 API 凭据。 |
+| ⚙️ 管理 | 概览统计，创建/启用/停用/删除账号，重置密码，导出账号数据，以及启用或停用游客账号。 |
+| 📦 可移植性 | 用户可将自身数据导出为 JSON。本项目提供数据库备份、恢复、导入和迁移脚本。 |
 
 ## 技术栈
 
@@ -60,7 +71,7 @@ deep-read/
 │   ├── api/                    # 前端 API 封装
 │   ├── components/             # article/、reader/ 与通用 UI 组件
 │   ├── pages/                  # 路由页面（文章库、阅读器、生词本、管理等）
-│   ├── routing/access.js       # 基于角色的导航与重定向
+│   ├── routing/access.js       # 角色的导航与重定向
 │   └── styles/                 # 全局与页面样式
 ├── backend/
 │   ├── server.js               # Express API、认证、媒体路由、静态 SPA 托管
@@ -71,12 +82,12 @@ deep-read/
 │   ├── install.sh              # 首次生产安装
 │   ├── update.sh               # 生产更新
 │   ├── backup-db.sh / restore-db.sh / import-db.sh / migrate.sh / check.sh
-│   ├── migrations/             # 账号归属相关的 SQL 迁移
+│   ├── migrations/             # 账号相关的 SQL 迁移
 │   ├── ecosystem.config.cjs    # PM2 进程定义
 │   └── nginx.conf              # 反向代理配置
 ├── data/                       # 本地 SQLite 数据库（已 gitignore）
-├── uploads/                    # 本地媒体文件（已 gitignore）
-├── .env.example                # 面向生产的配置模板
+├── uploads/                    # 本地图片（已 gitignore）
+├── .env.example                # 生产环境配置模板
 ├── package.json                # 前端脚本与共享依赖
 ├── vite.config.js              # 开发服务器对 /api 和 /uploads 的代理
 └── DEPLOYMENT.md               # 详细部署与运维指南
@@ -87,7 +98,7 @@ deep-read/
 - **Node.js 22 或更高版本。** `deploy/install.sh` 会拒绝更低版本，且 Vite 8 要求 Node 22.13+ 或 24+。
 - 部署与迁移脚本需要 **npm**、**Git** 以及 SQLite 命令行工具（`sqlite3`）。
 - 生产环境：一台具备 `sudo` 的 Ubuntu 主机，并安装 PM2、Nginx 和 systemd。`deploy/install.sh` 会安装系统包和 PM2，且要求以非 root 的 `ubuntu` 用户运行。
-- 翻译、AI 分析和词典查询需要外部账号；当缺少相应凭据时，无法使用对应的功能。
+- 翻译、分析和词典查询需要个人账号，缺少相应密钥时，无法使用对应的功能。
 
 ## 安装
 
@@ -212,9 +223,9 @@ Nginx 监听 80 端口，并把 `/api/`、`/uploads/` 以及所有 SPA 路由代
 
 | 角色 | 创建方式 | 权限 |
 |---|---|---|
-| 管理员（Administrator） | 通过交互式 `db:bootstrap-administrator` 命令创建 | 管理用户，可创建/启用/停用/重置/删除/导出账号。 |
+| 管理员（Administrator） |  `db:bootstrap-administrator` 命令创建 | 管理员，可创建/启用/停用/重置/删除/导出账号。 |
 | 普通用户（User） | 由管理员通过 `/api/admin/users` 创建 | 管理个人账号的文章、标签和生词，可自助修改密码以及导出 JSON阅读数据。 |
-| 访客（Guest） | 访客访问开启时，可从独立的 Guest 数据库使用共享登录 | 功能同普通用户 (User)，但访客的数据共享。 |
+| 访客（Guest） | 访客访问开启时，可从独立的 Guest 数据库使用共享登录 | 权限同普通用户 (User)，但访客的数据共享。 |
 
 自助修改密码要求至少 8 个字符；管理员创建或重置的密码要求至少 12 个字符。
 
@@ -228,11 +239,40 @@ Nginx 监听 80 端口，并把 `/api/`、`/uploads/` 以及所有 SPA 路由代
 
 ## 常见问题
 
-- **启动失败，提示 `Admin database schema is not ready`：** 请先备份 Admin 数据库，然后运行 `npm --prefix backend run db:migrate` 执行数据库迁移。归属迁移以及 `role`、`is_active` 列全部就绪之前，API 不会监听端口。
-- **`AUTH_USERNAME` 账号无法访问管理页面：** `AUTH_USERNAME` 对应的是普通账号，并非管理员。请运行 `npm --prefix backend run db:bootstrap-administrator` 创建管理员账号。
-- **访客无法登录：** 请检查是否已配置 `GUEST_USERNAME` 和 `GUEST_PASSWORD`，确认访客账号已创建，并在管理端的用户管理页面检查访客访问权限是否已开启。
-- **翻译或分析功能无响应：** 相关功能依赖外部 AI 服务，请检查对应服务的 API 凭据是否已正确配置。
-- **更新失败：** 部署脚本不会自动回滚。请先运行 `bash deploy/restore-db.sh [backup-file]` 恢复备份，再运行 `bash deploy/update.sh main` 重新执行更新。
+<details>
+<summary>启动失败，提示 Admin database schema is not ready</summary>
+
+请先备份 Admin 数据库，然后运行 `npm --prefix backend run db:migrate` 执行数据库迁移。归属迁移以及 `role`、`is_active` 列全部就绪之前，API 不会监听端口。
+
+</details>
+
+<details>
+<summary>AUTH_USERNAME 账号无法访问管理页面</summary>
+
+`AUTH_USERNAME` 对应的是普通账号，并非管理员。请运行 `npm --prefix backend run db:bootstrap-administrator` 创建管理员账号。
+
+</details>
+
+<details>
+<summary>访客无法登录</summary>
+
+请检查是否已配置 `GUEST_USERNAME` 和 `GUEST_PASSWORD`，确认访客账号已创建，并在管理端的用户管理页面检查访客访问权限是否已开启。
+
+</details>
+
+<details>
+<summary>翻译或分析功能无响应</summary>
+
+相关功能依赖外部 AI 服务，请检查对应服务的 API 凭据是否已正确配置。
+
+</details>
+
+<details>
+<summary>更新失败</summary>
+
+部署脚本不会自动回滚。请先运行 `bash deploy/restore-db.sh [backup-file]` 恢复备份，再运行 `bash deploy/update.sh main` 重新执行更新。
+
+</details>
 
 ## 当前限制
 

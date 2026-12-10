@@ -1,7 +1,30 @@
 # DeepRead 系统架构
 
-> 本文描述当前代码实际实现的架构。所有结论均给出代码证据路径与位置。
-> 部署与运维见 [DEPLOYMENT.md](../DEPLOYMENT.md)；表结构见 [DATABASE_DESIGN.md](./DATABASE_DESIGN.md)；配置见 [CONFIGURATION.md](./CONFIGURATION.md)。目录职责以实际文件树为准。
+> 本文描述当前代码实际实现的架构，所有结论均给出代码证据路径与位置。
+
+| 相关文档 | 内容 |
+|---|---|
+| [DEPLOYMENT.md](../DEPLOYMENT.md) | 部署与运维 |
+| [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) | 双库表结构 |
+| [CONFIGURATION.md](./CONFIGURATION.md) | 环境变量与配置 |
+| [TECHNICAL_IMPLEMENTATION.md](./TECHNICAL_IMPLEMENTATION.md) | 底层机制与实现 |
+
+<details>
+<summary>目录</summary>
+
+1. [总体形态](#1-总体形态)
+2. [进程与启动模型](#2-进程与启动模型)
+3. [分层与模块职责](#3-分层与模块职责)
+4. [请求生命周期](#4-请求生命周期)
+5. [双库与游客隔离](#5-双库与游客隔离)
+6. [认证、会话与权限](#6-认证会话与权限)
+7. [数据流示例](#7-数据流示例)
+8. [外部服务依赖](#8-外部服务依赖)
+9. [已知架构边界](#9-已知架构边界)
+
+</details>
+
+---
 
 ## 1. 总体形态
 
@@ -34,7 +57,7 @@ Nginx（deploy/nginx.conf）
 ## 2. 进程与启动模型
 
 - **单进程**：一个 Node 进程同时提供 API 和前端；生产由 PM2 以 `deepread` 名称管理（`deploy/ecosystem.config.cjs:8–12`）。
-- **启动门禁**：`NODE_ENV=production` 时强制校验 `AUTH_SESSION_SECRET`、`AUTH_USERNAME`、`AUTH_PASSWORD`（`backend/server.js:259–264`）；管理员库需通过迁移就绪检查，否则拒绝监听（`backend/server.js:382–396`、`3315–3329`；`backend/database-readiness.js:6–25`）。
+- **启动**：`NODE_ENV=production` 时强制校验 `AUTH_SESSION_SECRET`、`AUTH_USERNAME`、`AUTH_PASSWORD`（`backend/server.js:259–264`）；管理员库需通过迁移就绪检查，否则拒绝监听（`backend/server.js:382–396`、`3315–3329`；`backend/database-readiness.js:6–25`）。
 - **双库同文件拦截**：`backend/paths.js:74–81` 的 `assertDistinctDatabasePaths()` 在**任何数据库被打开之前**调用（`backend/db.js:8–11`），防止 Admin 与 Guest 数据混入同一文件。
 - **优雅关闭**：SIGTERM/SIGINT 时停止接收新请求、排空在途请求、按顺序关闭两个数据库；超时强制退出（`backend/server.js:3248–3313`）。
 
@@ -68,7 +91,7 @@ Nginx（deploy/nginx.conf）
 
 关键设计：**归属过滤在后端执行**，前端角色判断只控制导航（`backend/server.js:511–527` 注释及 `src/routing/access.js:49–60`）。
 
-## 5. 双库与租户隔离
+## 5. 双库与游客隔离
 
 | 维度 | Admin 库（`app.db`） | Guest 库（`guest.db`） |
 |---|---|---|
@@ -115,7 +138,8 @@ Nginx（deploy/nginx.conf）
 - 管理端用 `requireAdministrator` / `requireAdministratorDatabase`（`backend/server.js:601–616`）。
 - 前端导航白名单与重定向见 `src/routing/access.js:17–47`；未知角色进入 `/forbidden`。
 - Eudic 同步已对所有角色禁用：服务端恒返回 403（`backend/server.js:1912–1920`），前端 `canSyncVocabularyToEudic()` 恒为 false（`src/routing/access.js:49–60`）。
-- **改密边界（待确认）**：前端 `UserMenu` 仅在 `role !== 'guest'` 时展示“Change Password”入口（`src/components/ui/UserMenu.jsx:96–102`）；后端 `POST /api/auth/change-password` 只挂 `requireAuth`，未显式按角色排除 Guest（`backend/server.js:438–474`）。即“Guest 不能自助改密”是**界面约束**，不是服务端角色守卫；测试文件中未见针对该组合的用例。
+
+> **改密边界（待确认）：** 前端 `UserMenu` 仅在 `role !== 'guest'` 时展示“Change Password”入口（`src/components/ui/UserMenu.jsx:96–102`）；后端 `POST /api/auth/change-password` 只挂 `requireAuth`，未显式按角色排除 Guest（`backend/server.js:438–474`）。即“Guest 不能自助改密”是**界面约束**，不是服务端角色守卫；测试文件中未见针对该组合的用例。
 
 ## 7. 数据流示例
 

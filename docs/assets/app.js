@@ -14,10 +14,10 @@
           html:
             '<p class="lead">DeepRead 是一个自托管的英文文章阅读平台，支持多账号与用户数据隔离，旨在提供集文章管理、沉浸式阅读和英语学习于一体的阅读体验。</p>' +
             '<div class="cards">' +
-            '<div class="card"><div class="card-title">多账号隔离</div><div class="card-body">不同账号独立使用，各自的文章、阅读记录与学习数据互不干扰；可选启用共享访客空间。</div></div>' +
-            '<div class="card"><div class="card-title">沉浸式阅读</div><div class="card-body">块式文章编辑器、分页阅读器、文本高亮与点词查询，搭配亮/暗主题与字号调节。</div></div>' +
-            '<div class="card"><div class="card-title">AI 辅助学习</div><div class="card-body">逐页翻译与句子级分析，生词本集中积累阅读中遇到的单词。</div></div>' +
-            '<div class="card"><div class="card-title">自托管部署</div><div class="card-body">使用 SQLite 本地存储，通过脚本在 Ubuntu 主机上完成安装、更新与备份。</div></div>' +
+            '<div class="card"><div class="card-title">多账号隔离</div><div class="card-body">不同账号独立使用，各自的文章、阅读记录与学习数据互不干扰。</div></div>' +
+            '<div class="card"><div class="card-title">沉浸式阅读</div><div class="card-body">提供文章编辑器、分页阅读器、文本高亮与查询，搭配白天/黑夜主题与字号调节。</div></div>' +
+            '<div class="card"><div class="card-title">AI 辅助学习</div><div class="card-body">文章翻译与语法分析，生词本集中积累阅读中遇到的单词。</div></div>' +
+            '<div class="card"><div class="card-title">自托管部署</div><div class="card-body">使用 SQLite 本地存储，通过脚本在云服务器上完成安装、更新与备份。</div></div>' +
             "</div>" +
             '<div class="note">完整生产运维手册见仓库根目录的 <code>DEPLOYMENT.md</code>。本站点仅覆盖功能与使用说明。</div>'
         },
@@ -47,8 +47,8 @@
           id: "features",
           title: "核心功能",
           html:
-            "<table><thead><tr><th>领域</th><th>实现</th></tr></thead><tbody>" +
-            "<tr><td>文章库</td><td>块式编辑器创建与编辑文章，可粘贴文字和图片、导入 TXT 文件，记录来源 URL 和作者；支持浏览、搜索、排序与标签管理。</td></tr>" +
+            "<table><thead><tr><th>模块</th><th>实现</th></tr></thead><tbody>" +
+            "<tr><td>文章库</td><td>编辑器创建与编辑文章，可粘贴文字和图片、导入 TXT 文件，记录来源 URL 和作者；支持浏览、搜索、排序与标签管理。</td></tr>" +
             "<tr><td>阅读器</td><td>按每页 1,800 个字符分页，记录上次阅读进度，调整字号，切换白天/黑夜主题。</td></tr>" +
             "<tr><td>标注</td><td>点击单词查词；选中文本标记下划线并添加笔记；高亮生词本中已有的单词。</td></tr>" +
             "<tr><td>生词本</td><td>保存释义、音标、词性、例句与文章上下文；支持搜索、排序和按文章分组。Eudic 同步已对所有角色禁用（接口返回 403）。</td></tr>" +
