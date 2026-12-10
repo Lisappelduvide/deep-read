@@ -15,7 +15,7 @@ fi
 # ============================================================
 # CONFIGURATION
 # ============================================================
-REPO_URL="git@github.com:After2thougt/deep-read.git"
+REPO_URL="git@github.com:Lisappelduvide/deep-read.git"
 BRANCH="main"
 APP_DIR="/opt/deepread/app"
 DATA_DIR="/data/deepread"

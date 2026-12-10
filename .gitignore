@@ -56,3 +56,15 @@ login_payload.json
 # Local tool state
 .easyclaw/
 .workbuddy-ai/
+
+# Credentials, keys and local databases
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.tsbuildinfo
+
+# Test coverage output
+coverage/

@@ -103,7 +103,7 @@ deep-read/
 ## Installation
 
 ```bash
-git clone https://github.com/After2thougt/deep-read.git
+git clone https://github.com/Lisappelduvide/deep-read.git
 cd deep-read
 
 npm ci

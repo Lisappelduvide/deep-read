@@ -226,7 +226,7 @@ deploy/migrations/                # Database migration scripts
 ```bash
 # As ubuntu user
 cd /tmp
-git clone git@github.com:After2thougt/deep-read.git
+git clone git@github.com:Lisappelduvide/deep-read.git
 cd deep-read
 ```
 
@@ -246,7 +246,7 @@ bash deploy/install.sh
 | 1. System packages | nginx, sqlite3, build-essential, etc. | root (sudo) |
 | 2. Clean legacy | Remove legacy systemd service and nginx site; preserve the PM2 process until migration/build succeeds | ubuntu |
 | 3. Create directories | `/opt/deepread/app`, `/data/deepread/*` | root (sudo mkdir/chown) |
-| 4. Clone repository | `git clone git@github.com:After2thougt/deep-read.git` | ubuntu |
+| 4. Clone repository | `git clone git@github.com:Lisappelduvide/deep-read.git` | ubuntu |
 | 5. Configure env | Generate `.env` from `.env.example`, set production defaults | ubuntu |
 | 6. Install deps | `npm ci` + `backend npm ci` | ubuntu |
 | 7. Verify and back up Admin DB | Requires existing `/data/deepread/app.db`; a verified backup is mandatory before migration | ubuntu |
@@ -723,7 +723,7 @@ server {
 }
 ```
 
-> **安全约束（不可更改）**：`/uploads/` 必须使用 `proxy_pass` 交给 Node，绝不可改成 Nginx `alias` / `root` 静态暴露。当前媒体读取在 `backend/server.js:2156–2252` 执行三重校验——有效会话、请求身份与 `namespace/<userId>` 匹配、数据库 `article_blocks` 中存在引用；旧版 `/uploads/articles/...` 路由同样要求会话与引用且拒绝管理员和 Guest。若用 `alias` 绕过 Node，任何知道 URL 的匿名访问者都能读取用户上传的图片。`deploy/nginx.conf:29–36` 是权威配置。
+> **Security constraint (non-negotiable)**: `/uploads/` must be passed to Node via `proxy_pass`; under no circumstances should it be exposed statically via an Nginx `alias` or `root`. The current media retrieval process performs a three-step validation in `backend/server.js:2156–2252`—valid session, request identity matching `namespace/<userId>`, and the existence of a reference in the `article_blocks` database; the legacy `/uploads/articles/...` route similarly requires a session and a reference, whilst denying access to administrators and guests. If `alias` is used to bypass Node, any anonymous visitor who knows the URL will be able to view user-uploaded images. `deploy/nginx.conf:29–36` is the authoritative configuration.
 
 ### 10.3 Common Operations
 
@@ -960,7 +960,7 @@ If the goal is to replace data rather than erase it, use `bash deploy/import-db.
 
 ### 14.1 Browser Secure Context Restrictions
 
-When DeepRead is accessed via **HTTP + IP address** (e.g., `http://1.14.182.59`), the browser does **not** consider it a Secure Context. This affects the availability of certain Web Crypto APIs:
+When DeepRead is accessed via **HTTP + IP address** (e.g., `http://203.0.113.10`, a documentation-only address), the browser does **not** consider it a Secure Context. This affects the availability of certain Web Crypto APIs:
 
 | API | Secure Context Required | HTTP + IP Available? |
 |-----|------------------------|----------------------|
@@ -1045,7 +1045,7 @@ DeepRead's article editor supports pasting web content with images. When users p
 
 The Node.js backend **must download these images server-side** and save them to local storage (`/uploads/articles/`). Without a proxy, downloads from foreign IPs often timeout or fail.
 
-> **当前实现核对（2026-12-06）**：远程图片下载由 `backend/remote-image-guard.js` 实现——解析全部 DNS 记录、校验均为公网 IP，再用 Undici 自定义连接器**固定到已校验 IP** 建立连接，逐级校验重定向（最多 3 跳），防止 DNS rebinding。该实现**不读取** PM2 配置的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`；一旦设置 `IMAGE_DOWNLOAD_PROXY`，下载会直接返回 `PROXY_NOT_SUPPORTED` 并被禁用（`backend/remote-image-guard.js:388–397`）。因此下节的 Mihomo 代理链路描述的是历史部署环境，不代表当前图片下载路径；代理变量在生产环境的实际影响仍属待验证项，须现场实测确认。
+> **Current implementation verification**: Remote image downloads are implemented by `backend/remote-image-guard.js` — which parses all DNS records, verifies that they are all public IP addresses, and then uses a custom Undici connector to establish a connection to the verified IP address, whilst verifying redirects at each hop (up to three hops) to prevent DNS rebinding. This implementation **does not read** the `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` settings in the PM2 configuration; once `IMAGE_DOWNLOAD_PROXY` is set, downloads will immediately return `PROXY_NOT_SUPPORTED` and be disabled (`backend/remote-image-guard.js:388–397`). Consequently, the Mihomo proxy chain described in the following section relates to a historical deployment environment and does not represent the current image download path; the actual impact of proxy variables in a production environment remains to be verified and must be confirmed through on-site testing.
 
 ### 15.2 Image Download Flow
 
@@ -1159,7 +1159,7 @@ Then restart: `sudo systemctl restart mihomo`
 
 ```bash
 # ========== DEPLOY ==========
-git clone git@github.com:After2thougt/deep-read.git /tmp/dr && bash /tmp/dr/deploy/install.sh
+git clone git@github.com:Lisappelduvide/deep-read.git /tmp/dr && bash /tmp/dr/deploy/install.sh
 
 # ========== UPDATE ==========
 bash deploy/update.sh
